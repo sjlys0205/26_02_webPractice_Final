@@ -131,3 +131,8 @@ tr.inactive { opacity: .5; }
 label.check { flex-direction: row; align-items: center; gap: 8px; }
 label.check input { width: auto; }
 .tag.office { background: rgba(143, 168, 255, 0.18); color: #b9c8ff; border: 1px solid rgba(143, 168, 255, 0.5); }
+/* 담당부서 입력 예약 표시: 블록 오른쪽 위 작은 점 */
+.block { position: relative; }
+.office-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 2px #1b2a3a; }
+.block .office-dot { position: absolute; top: 6px; right: 6px; }
+.legend-office { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); margin-left: 6px; }

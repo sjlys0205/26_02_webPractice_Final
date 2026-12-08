@@ -165,7 +165,12 @@ test('E05 담당부서 입력: 신청자가 제재 중이어도 등록 가능, �
   const asked = await createFor(f, { userId: 4, roomId: 5, approve: false });
   const selfEdit = await f.request(`/api/reservations/${asked.data.reservation.id}`, { token: f.tokens.student2, method: 'PATCH', body: { startHour: 13, endHour: 14 } });
   assert.equal(selfEdit.status, 409, '담당부서 입력 예약은 신청자가 직접 수정 불가');
-  assert.equal((await f.act('student2', asked.data.reservation.id, 'cancel')).data.status, 'CANCELLED', '취소는 가능');
+  assert.equal((await f.act('student2', asked.data.reservation.id, 'cancel')).status, 409, '승인 대기여도 신청자 취소 불가');
+  assert.equal((await f.act('student1', office.data.reservation.id, 'cancel')).status, 409, '승인된 예약 취소 요청도 불가');
+  assert.equal(f.row(asked.data.reservation.id).status, 'PENDING');
+  const dash = (await f.request(`/api/dashboard?date=${office.data.reservation.date}`)).data;
+  assert.deepEqual(dash.blocks.map(b => b.office), [true], '대시보드에 담당부서 입력 여부 표시');
+  assert.equal(dash.blocks[0].enteredByName, undefined, '등록자 이름은 공개하지 않음');
 
   // 담당부서 입력 예약을 수정할 때도 최소 검사만 적용
   f.setNow('2026-12-10T12:20:00+09:00');

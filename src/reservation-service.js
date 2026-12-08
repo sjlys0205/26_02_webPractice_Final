@@ -8,6 +8,8 @@ import { cancelledOnSameDay, recordViolation } from './violation-service.js';
 import { assertCanReserve } from './sanction-service.js';
 
 const slotTaken = () => conflict('SLOT_TAKEN', SLOT_TAKEN_MESSAGE);
+// 담당부서 입력 예약은 신청자가 조회만 할 수 있습니다(수정·취소는 담당 부서에서).
+const officeOnly = () => invalidState('담당부서에서 입력한 예약은 확인만 가능합니다. 변경·취소가 필요하면 담당 부서에 문의하세요.');
 const tooLate = () => conflict('TOO_LATE', '이미 시작되었거나 지난 예약은 변경할 수 없습니다.');
 
 export function createReservationService(repo, now = () => new Date()) {
@@ -191,7 +193,7 @@ export function createReservationService(repo, now = () => new Date()) {
         if (!current) throw missing('예약');
         if (current.userId !== actor.id) throw forbidden();
         if (current.status !== 'PENDING') throw invalidState('승인 대기 중인 예약만 수정할 수 있습니다.');
-        if (current.enteredBy !== null) throw invalidState('담당부서에서 입력한 예약은 담당 부서에 문의해 변경하세요. (취소는 가능합니다)');
+        if (current.enteredBy !== null) throw officeOnly();
         if (hasStarted(current.date, current.startHour, now())) throw tooLate();
         assertCanReserve(repo, now, actor.id);
         // 수정 시점의 신분 기준으로 다시 검사합니다(신분 변경 이후 수정하는 경우 포함).
@@ -274,6 +276,7 @@ export function createReservationService(repo, now = () => new Date()) {
         const current = repo.reservation(id);
         if (!current) throw missing('예약');
         if (current.userId !== actor.id) throw forbidden();
+        if (current.enteredBy !== null) throw officeOnly();
         if (current.status === 'CANCEL_REQUESTED') throw invalidState('이미 취소 요청한 예약입니다. 담당자 처리를 기다려 주세요.');
         if (!['PENDING', 'APPROVED'].includes(current.status)) throw invalidState('이미 종료된 예약입니다.');
         if (hasStarted(current.date, current.startHour, now())) throw tooLate();

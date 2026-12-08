@@ -126,7 +126,8 @@ export function createRoomService(repo, now = () => new Date()) {
       const roomIds = new Set(rooms.map(room => room.id));
       const blocks = repo.approvedOnDate(date)
         .filter(r => roomIds.has(r.roomId))
-        .map(r => ({ id: r.id, roomId: r.roomId, startHour: r.startHour, endHour: r.endHour, title: r.title, category: r.category, headcount: r.headcount }));
+        .map(r => ({ id: r.id, roomId: r.roomId, startHour: r.startHour, endHour: r.endHour, title: r.title, category: r.category, headcount: r.headcount,
+          office: r.enteredBy !== null })); // 담당부서 입력 여부만 공개(등록자·신청자 정보는 비공개)
       return {
         date,
         weekday: weekday(date),

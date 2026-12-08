@@ -45,6 +45,7 @@
       <button class="ghost" @click="dashDate = policies.today; loadDashboard()">오늘</button>
       <div class="legend">
         <span v-for="(label, key) in policies.categories" :key="key" :class="['chip', 'cat-' + key]">{{ label }}</span>
+        <span class="legend-office"><span class="office-dot"></span>담당부서 입력</span>
       </div>
     </div>
 
@@ -67,9 +68,10 @@
                @click="pickSlot(room, p.hour)"></div>
         </template>
 
-        <div v-for="b in dash.blocks" :key="'b' + b.id" :class="['block', 'cat-' + b.category]"
+        <div v-for="b in dash.blocks" :key="'b' + b.id" :class="['block', 'cat-' + b.category, { office: b.office }]"
              :style="{ gridColumn: colOf(b.roomId), gridRow: (b.startHour - policies.openHour + 3) + ' / ' + (b.endHour - policies.openHour + 3) }"
-             :title="b.startHour + ':00 ~ ' + b.endHour + ':00'">
+             :title="b.startHour + ':00 ~ ' + b.endHour + ':00' + (b.office ? ' · 담당부서 입력' : '')">
+          <span v-if="b.office" class="office-dot" aria-label="담당부서 입력"></span>
           <strong>{{ b.title }}</strong>
           <small>{{ policies.categories[b.category] }} · {{ b.headcount }}명</small>
         </div>
@@ -231,8 +233,9 @@
               <div v-if="r.rejectReason" class="reason">{{ r.rejectReason }}</div></td>
             <td class="actions">
               <button v-if="r.displayStatus === 'PENDING' && !r.enteredBy" class="ghost" @click="startEdit(r)">수정</button>
-              <button v-if="r.displayStatus === 'PENDING'" class="danger" @click="cancel(r)" :disabled="busy">취소</button>
-              <button v-if="r.displayStatus === 'APPROVED' && !isStarted(r)" class="danger" @click="cancel(r)" :disabled="busy">취소 요청</button>
+              <button v-if="r.displayStatus === 'PENDING' && !r.enteredBy" class="danger" @click="cancel(r)" :disabled="busy">취소</button>
+              <button v-if="r.displayStatus === 'APPROVED' && !isStarted(r) && !r.enteredBy" class="danger" @click="cancel(r)" :disabled="busy">취소 요청</button>
+              <small v-if="r.enteredBy && ['PENDING', 'APPROVED'].includes(r.displayStatus)" class="muted">변경·취소는 담당 부서 문의</small>
               <button class="ghost" @click="toggleHistory(r.id)">이력</button>
             </td>
           </tr>
