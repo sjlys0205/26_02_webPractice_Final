@@ -171,7 +171,7 @@ END;
 // [이메일, 이름, 학번·사번, 신분, 소속]
 const SEED_USERS = [
   ['manager@campus.test', '시설 담당자', '90001', 'MANAGER', '시설관리팀'],
-  ['staff@campus.test', '김교수', '10001', 'STAFF', '간호학과'],
+  ['staff1@campus.test', '김교수', '10001', 'STAFF', '간호학과'],
   ['student1@campus.test', '이학생', '202600001', 'STUDENT', null],
   ['student2@campus.test', '박학생', '202600002', 'STUDENT', null],
   // 세미나실·스터디룸 이용자 등록 시연용
@@ -182,6 +182,19 @@ const SEED_USERS = [
   ['student7@campus.test', '윤학생', '202600007', 'STUDENT', null],
   // 관리자: 담당자 업무 전체 + 회원 정보 수정 + 담당자 계정 생성
   ['admin@campus.test', '시스템 관리자', '90000', 'ADMIN', '시설관리팀'],
+  // 기능 점검용 추가 계정 (학생 10명·교직원 10명이 되도록)
+  ['student8@campus.test', '장학생', '202600008', 'STUDENT', null],
+  ['student9@campus.test', '임학생', '202600009', 'STUDENT', null],
+  ['student10@campus.test', '한학생', '202600010', 'STUDENT', null],
+  ['staff2@campus.test', '이교수', '10002', 'STAFF', '컴퓨터공학과'],
+  ['staff3@campus.test', '박교수', '10003', 'STAFF', '경영학과'],
+  ['staff4@campus.test', '정교수', '10004', 'STAFF', '물리치료학과'],
+  ['staff5@campus.test', '오교수', '10005', 'STAFF', '유아교육과'],
+  ['staff6@campus.test', '김직원', '10006', 'STAFF', '학사지원팀'],
+  ['staff7@campus.test', '이직원', '10007', 'STAFF', '학생지원팀'],
+  ['staff8@campus.test', '박직원', '10008', 'STAFF', '입학팀'],
+  ['staff9@campus.test', '최직원', '10009', 'STAFF', '국제교류팀'],
+  ['staff10@campus.test', '정직원', '10010', 'STAFF', '도서관'],
 ];
 
 // [강의실 명, 위치, 구분, 수용 인원, 학생 가능, 교직원 가능, 정렬 순서]

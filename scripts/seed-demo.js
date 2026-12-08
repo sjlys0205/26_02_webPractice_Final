@@ -11,7 +11,7 @@ import { recordViolation } from '../src/violation-service.js';
 const db = openDb(process.env.DB_PATH || defaultDbPath);
 const userId = email => db.prepare('SELECT id FROM users WHERE email = ?').get(email)?.id;
 const roomId = name => db.prepare('SELECT id FROM rooms WHERE name = ?').get(name)?.id;
-const staff = userId('staff@campus.test'), s1 = userId('student1@campus.test'), s2 = userId('student2@campus.test'), manager = userId('manager@campus.test');
+const staff = userId('staff1@campus.test'), s1 = userId('student1@campus.test'), s2 = userId('student2@campus.test'), manager = userId('manager@campus.test');
 const [s3, s4, s5, s6] = [3, 4, 5, 6].map(n => userId(`student${n}@campus.test`));
 const repo = createRepository(db);
 const now = () => new Date();

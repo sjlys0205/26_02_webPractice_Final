@@ -54,7 +54,7 @@ npm run db:demo       # 오늘부터 3일간 시연용 예약(승인·대기)과
 | `DB_PATH` | SQLite 파일 경로 | `data/app.sqlite` |
 | `SEED_PASSWORD` | DB 최초 생성 시 시드 계정 비밀번호. **배포 시 반드시 지정** | 개발용 기본값 |
 
-시드 계정 이메일: `admin@campus.test`(관리자, 90000), `manager@campus.test`(담당자, 90001), `staff@campus.test`(김교수, 10001), `student1@campus.test` ~ `student7@campus.test`(학생, 202600001 ~ 202600007). 배포 환경의 비밀번호는 LMS 제출란에만 기재합니다.
+시드 계정 이메일: `admin@campus.test`(관리자, 90000), `manager@campus.test`(담당자, 90001), `staff1@campus.test` ~ `staff10@campus.test`(교직원, 10001 ~ 10010), `student1@campus.test` ~ `student10@campus.test`(학생, 202600001 ~ 202600010). 배포 환경의 비밀번호는 LMS 제출란에만 기재합니다.
 
 ## 테스트
 

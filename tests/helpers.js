@@ -40,7 +40,7 @@ export async function fixture(t, { now = DEFAULT_NOW, wrapRepo } = {}) {
   const tokens = {
     admin: await login('admin@campus.test'),
     manager: await login('manager@campus.test'),
-    staff: await login('staff@campus.test'),
+    staff: await login('staff1@campus.test'),
     student1: await login('student1@campus.test'),
     student2: await login('student2@campus.test'),
   };
