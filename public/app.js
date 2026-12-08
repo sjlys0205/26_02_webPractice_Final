@@ -108,7 +108,20 @@ createApp({
     },
     roleLabel(role) { return { STUDENT: '학생', STAFF: '교직원', MANAGER: '담당자' }[role] || role; },
     periodLabel(hour) { return this.policies.periods?.find(p => p.hour === hour)?.label || ''; },
-    notify(text, kind = 'info') { this.flash = { text, kind }; clearTimeout(this.flashTimer); this.flashTimer = setTimeout(() => (this.flash.text = ''), 6000); },
+    notify(text, kind = 'info') {
+      this.flash = { text, kind }; clearTimeout(this.flashTimer);
+      this.flashTimer = setTimeout(() => (this.flash.text = ''), text.length > 60 ? 12000 : 6000); // 제재 결과처럼 긴 안내는 더 오래 표시
+    },
+    /** 위반 기록 응답 → "이학생 님 · 노쇼 외 위반(통합) 2회 → 7일 예약 제한(~12-17 12:10) · 예약 2건 자동 취소" */
+    sanctionResult(violation) {
+      const s = violation?.sanction;
+      if (!s) return '';
+      const track = this.policies.sanctionTracks[s.track].label;
+      const what = s.kind === 'WARNING' ? '경고'
+        : s.kind === 'RESTRICTION' ? `${s.days}일 예약 제한(~${this.kstTime(s.endAt)}까지)` : '영구 이용정지';
+      const cancelled = violation.cancelledReservations?.length;
+      return ` ${violation.userName} 님 · ${track} 누적 ${s.level}회 → ${what}${cancelled ? ` · 예약 ${cancelled}건 자동 취소` : ''}`;
+    },
 
     /** 모든 API 호출: 토큰 첨부, 오류 응답을 {code, message} 예외로 변환 */
     async api(path, { method = 'GET', body } = {}) {
@@ -131,7 +144,10 @@ createApp({
     async run(work, success) {
       if (this.busy) return;
       this.busy = true;
-      try { await work(); if (success) this.notify(success, 'ok'); }
+      try {
+        const result = await work();
+        if (success) this.notify(typeof success === 'function' ? success(result) : success, 'ok');
+      }
       catch (error) { this.notify(error.message, 'error'); }
       finally { this.busy = false; }
     },
@@ -284,9 +300,10 @@ createApp({
       if (r.sameDayCancel) sameDayViolation = confirm(`${r.userName} 님의 이용 당일 취소 요청입니다.\n'당일 취소' 위반으로 함께 기록할까요?\n(확인: 기록 / 취소: 기록하지 않고 승인 취소만)`);
       else if (!confirm(`${r.userName} 님의 취소 요청을 승인할까요? 예약이 승인 취소되고 자리가 비워집니다.`)) return;
       await this.run(async () => {
-        await this.api(`/api/reservations/${r.id}/cancel-approve`, { method: 'POST', body: { sameDayViolation } });
+        const result = await this.api(`/api/reservations/${r.id}/cancel-approve`, { method: 'POST', body: { sameDayViolation } });
         await this.loadManage();
-      }, sameDayViolation ? '승인 취소하고 당일 취소 위반을 기록했습니다.' : '승인 취소했습니다.');
+        return result;
+      }, result => result.violation ? '승인 취소하고 당일 취소 위반을 기록했습니다.' + this.sanctionResult(result.violation) : '승인 취소했습니다.');
     },
     async denyCancel(r) {
       const reason = prompt('취소 요청 반려 사유 (2~200자)');
@@ -300,9 +317,10 @@ createApp({
       const description = prompt(`${r.userName} 님 예약을 No-Show 처리합니다. 노쇼 위반이 함께 기록됩니다.\n확인 내용(선택):`, '');
       if (description === null) return;
       await this.run(async () => {
-        await this.api(`/api/reservations/${r.id}/no-show`, { method: 'POST', body: description.trim() ? { description: description.trim() } : {} });
+        const result = await this.api(`/api/reservations/${r.id}/no-show`, { method: 'POST', body: description.trim() ? { description: description.trim() } : {} });
         await this.loadManage();
-      }, 'No-Show 처리하고 노쇼 위반을 기록했습니다.');
+        return result;
+      }, result => 'No-Show 처리하고 노쇼 위반을 기록했습니다.' + this.sanctionResult(result.violation));
     },
     openViolation(r) {
       this.violationTarget = r;
@@ -312,9 +330,11 @@ createApp({
       const { type, description } = this.violationForm;
       const body = description.trim() ? { type, description: description.trim() } : { type };
       await this.run(async () => {
-        await this.api(`/api/reservations/${this.violationTarget.id}/violations`, { method: 'POST', body });
+        const violation = await this.api(`/api/reservations/${this.violationTarget.id}/violations`, { method: 'POST', body });
         this.violationTarget = null;
-      }, '위반을 기록했습니다.');
+        await this.loadManage(); // 예약 제한으로 자동 취소된 예약 상태 반영
+        return violation;
+      }, violation => '위반을 기록했습니다.' + this.sanctionResult(violation));
     },
     async loadViolations() {
       const query = this.violationFilter ? `?status=${this.violationFilter}` : '';
@@ -324,9 +344,10 @@ createApp({
       const reason = prompt(`${v.userName} 님의 '${this.policies.violationTypes[v.type]}' 위반을 철회합니다. 사유 (2~200자)`);
       if (reason === null) return;
       await this.run(async () => {
-        await this.api(`/api/violations/${v.id}/void`, { method: 'POST', body: { reason } });
+        const voided = await this.api(`/api/violations/${v.id}/void`, { method: 'POST', body: { reason } });
         await this.loadViolations();
-      }, '위반 기록을 철회했습니다.');
+        return voided;
+      }, voided => '위반 기록을 철회했습니다.' + (voided.liftedSanctions.length ? ` ${v.userName} 님의 제재 ${voided.liftedSanctions.length}건이 해제되었습니다.` : ''));
     },
 
     // ── 마이페이지 ──
