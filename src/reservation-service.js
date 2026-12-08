@@ -2,8 +2,9 @@
 // 상태 변경과 이력 저장을 하나의 트랜잭션으로 묶습니다.
 import { AppError, conflict, forbidden, invalidState, missing } from './errors.js';
 import { inTransaction } from './transaction.js';
-import { NIGHT_PLEDGE, POLICY, RESERVER_ROLES, SLOT_TAKEN_MESSAGE, displayStatus } from './rules.js';
+import { NIGHT_PLEDGE, OCCUPYING, POLICY, RESERVER_ROLES, SLOT_TAKEN_MESSAGE, displayStatus } from './rules.js';
 import { addDays, hasStarted, kstParts } from './time.js';
+import { cancelledOnSameDay, recordViolation } from './violation-service.js';
 
 const slotTaken = () => conflict('SLOT_TAKEN', SLOT_TAKEN_MESSAGE);
 const tooLate = () => conflict('TOO_LATE', '이미 시작되었거나 지난 예약은 변경할 수 없습니다.');
@@ -57,8 +58,8 @@ export function createReservationService(repo, now = () => new Date()) {
           `학생은 하루 최대 ${POLICY.studentMaxHoursPerDay}시간까지 예약할 수 있습니다. (이 날 이미 ${used}시간 신청, 이번 ${requested}시간)`);
       }
     }
-    // ⑦ 이미 승인된 예약과 겹치면 신청 단계에서 바로 안내
-    if (repo.roomOverlaps(input.roomId, input.date, input.startHour, input.endHour, 'APPROVED', exceptId).length) throw slotTaken();
+    // ⑦ 이미 승인된(자리를 점유한) 예약과 겹치면 신청 단계에서 바로 안내
+    if (repo.roomOverlaps(input.roomId, input.date, input.startHour, input.endHour, OCCUPYING, exceptId).length) throw slotTaken();
   }
 
   const pledgeFields = input => input.endHour > POLICY.dayEndHour
@@ -72,6 +73,15 @@ export function createReservationService(repo, now = () => new Date()) {
     if (!reservation) throw missing('예약');
     if (reservation.status !== 'PENDING') throw invalidState(`'${reservation.status}' 상태의 예약은 처리할 수 없습니다. 승인 대기 상태만 승인·거절할 수 있습니다.`);
     if (hasStarted(reservation.date, reservation.startHour, now())) throw tooLate();
+    return reservation;
+  }
+
+  /** 담당자 처리 공통: 담당자 → 존재 → 기대 상태 */
+  function forManager(actor, id, expected, message) {
+    if (actor.role !== 'MANAGER') throw forbidden();
+    const reservation = repo.reservation(id);
+    if (!reservation) throw missing('예약');
+    if (reservation.status !== expected) throw invalidState(message);
     return reservation;
   }
 
@@ -111,18 +121,72 @@ export function createReservationService(repo, now = () => new Date()) {
       }));
     },
 
-    /** 취소: 본인 → PENDING·APPROVED → 시작 전 → CANCELLED + CANCEL 이력 */
+    /**
+     * 취소: 본인 → 시작 전
+     *   - 승인 대기(PENDING): 바로 CANCELLED (아직 자리를 차지하지 않았으므로)
+     *   - 승인(APPROVED): CANCEL_REQUESTED(취소 요청) → 담당자가 승인 취소/반려
+     *     승인된 자리를 비우는 일이라 당일 취소 여부 확인 등 담당자 확인을 거칩니다.
+     */
     cancel(actor, id) {
       return view(tx(() => {
         const current = repo.reservation(id);
         if (!current) throw missing('예약');
         if (current.userId !== actor.id) throw forbidden();
+        if (current.status === 'CANCEL_REQUESTED') throw invalidState('이미 취소 요청한 예약입니다. 담당자 처리를 기다려 주세요.');
         if (!['PENDING', 'APPROVED'].includes(current.status)) throw invalidState('이미 종료된 예약입니다.');
         if (hasStarted(current.date, current.startHour, now())) throw tooLate();
-        const cancelled = repo.setStatus(current.id, 'CANCELLED');
-        repo.addHistory({ reservationId: current.id, actorId: actor.id, action: 'CANCEL', fromStatus: current.status, toStatus: 'CANCELLED' });
-        return cancelled;
+        if (current.status === 'PENDING') {
+          const cancelled = repo.setStatus(current.id, 'CANCELLED');
+          repo.addHistory({ reservationId: current.id, actorId: actor.id, action: 'CANCEL', fromStatus: 'PENDING', toStatus: 'CANCELLED' });
+          return cancelled;
+        }
+        const requested = repo.requestCancel(current.id, now().toISOString());
+        repo.addHistory({ reservationId: current.id, actorId: actor.id, action: 'CANCEL_REQUEST', fromStatus: 'APPROVED', toStatus: 'CANCEL_REQUESTED' });
+        return requested;
       }));
+    },
+
+    /**
+     * 취소 요청 승인(승인 취소): 담당자 → CANCEL_REQUESTED → REVOKED + 이력
+     * sameDayViolation=true면 당일 취소 위반을 같은 트랜잭션에서 기록합니다(당일 요청이 아니면 전체 거절).
+     */
+    approveCancel(actor, id, { sameDayViolation }) {
+      return tx(() => {
+        const current = forManager(actor, id, 'CANCEL_REQUESTED', '취소 요청 상태의 예약만 승인 취소할 수 있습니다.');
+        const revoked = repo.setStatus(current.id, 'REVOKED');
+        repo.addHistory({ reservationId: current.id, actorId: actor.id, action: 'CANCEL_APPROVE', fromStatus: 'CANCEL_REQUESTED', toStatus: 'REVOKED' });
+        const violation = sameDayViolation ? recordViolation(repo, now, actor, revoked, 'SAME_DAY_CANCEL') : null;
+        return { reservation: view(revoked), violation };
+      });
+    },
+
+    /** 취소 요청 반려: 담당자 → CANCEL_REQUESTED → APPROVED(사유) + 이력 */
+    denyCancel(actor, id, reason) {
+      return view(tx(() => {
+        const current = forManager(actor, id, 'CANCEL_REQUESTED', '취소 요청 상태의 예약만 반려할 수 있습니다.');
+        const restored = repo.setStatus(current.id, 'APPROVED', null);
+        repo.addHistory({ reservationId: current.id, actorId: actor.id, action: 'CANCEL_DENY', fromStatus: 'CANCEL_REQUESTED', toStatus: 'APPROVED', reason });
+        return restored;
+      }));
+    },
+
+    /**
+     * No-Show 처리: 담당자 → APPROVED → 이용 시작 시각 이후 → NO_SHOW + 이력 + 노쇼 위반 기록 (한 트랜잭션)
+     */
+    markNoShow(actor, id, description = null) {
+      return tx(() => {
+        const current = forManager(actor, id, 'APPROVED', '승인된 예약만 No-Show 처리할 수 있습니다.');
+        if (!hasStarted(current.date, current.startHour, now())) throw conflict('NOT_STARTED', '이용 시작 시각 이후에만 No-Show 처리할 수 있습니다.');
+        const noShow = repo.setStatus(current.id, 'NO_SHOW');
+        repo.addHistory({ reservationId: current.id, actorId: actor.id, action: 'NO_SHOW', fromStatus: 'APPROVED', toStatus: 'NO_SHOW', reason: description });
+        const violation = recordViolation(repo, now, actor, noShow, 'NO_SHOW', description);
+        return { reservation: view(noShow), violation };
+      });
+    },
+
+    /** 화면 안내용: 취소 요청이 이용 당일에 이루어졌는가 */
+    sameDayCancel(reservation) {
+      return reservation.status !== 'PENDING' && cancelledOnSameDay(reservation);
     },
 
     /**
@@ -134,13 +198,13 @@ export function createReservationService(repo, now = () => new Date()) {
       return tx(() => {
         const current = pendingForManager(actor, id);
         if (!repo.room(current.roomId).isActive) throw conflict('ROOM_INACTIVE', '운영하지 않는 강의실의 예약은 승인할 수 없습니다.');
-        if (repo.roomOverlaps(current.roomId, current.date, current.startHour, current.endHour, 'APPROVED', current.id).length) throw slotTaken();
+        if (repo.roomOverlaps(current.roomId, current.date, current.startHour, current.endHour, OCCUPYING, current.id).length) throw slotTaken();
 
         const approved = repo.setStatus(current.id, 'APPROVED');
         const approveHistoryId = repo.addHistory({ reservationId: current.id, actorId: actor.id, action: 'APPROVE', fromStatus: 'PENDING', toStatus: 'APPROVED' });
 
         const autoRejected = [];
-        for (const other of repo.roomOverlaps(current.roomId, current.date, current.startHour, current.endHour, 'PENDING', current.id)) {
+        for (const other of repo.roomOverlaps(current.roomId, current.date, current.startHour, current.endHour, ['PENDING'], current.id)) {
           autoRejected.push(view(repo.setStatus(other.id, 'REJECTED', SLOT_TAKEN_MESSAGE)));
           repo.addHistory({
             reservationId: other.id, actorId: actor.id, action: 'AUTO_REJECT', fromStatus: 'PENDING', toStatus: 'REJECTED',

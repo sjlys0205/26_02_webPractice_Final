@@ -6,8 +6,9 @@ import { createRepository } from './repository.js';
 import { createReservationService } from './reservation-service.js';
 import { createRoomService } from './room-service.js';
 import { createUserService } from './user-service.js';
+import { createViolationService } from './violation-service.js';
 import { AppError, bad, missing } from './errors.js';
-import { ACCOUNT_STATUSES, CATEGORIES, NIGHT_PLEDGE, POLICY, ROLES, ROOM_TYPES, STATUSES, periods } from './rules.js';
+import { ACCOUNT_STATUSES, CATEGORIES, NIGHT_PLEDGE, POLICY, ROLES, ROOM_TYPES, STATUSES, VIOLATION_TYPES, periods } from './rules.js';
 import { kstParts } from './time.js';
 import * as v from './validate.js';
 
@@ -24,6 +25,9 @@ export function createApp({ db, secret, now = () => new Date(), wrapRepo = repo 
   const reservations = createReservationService(repo, now);
   const rooms = createRoomService(repo, now);
   const users = createUserService(repo, now);
+  const violations = createViolationService(repo, now);
+  // 담당자 목록: 취소 요청 건에는 "당일 취소 요청" 여부를 함께 표시
+  const managerView = r => ({ ...reservations.view(r), sameDayCancel: r.status === 'CANCEL_REQUESTED' || r.status === 'REVOKED' ? reservations.sameDayCancel(r) : false });
   const login = auth.middleware;
   const manager = [login, requireRole('MANAGER')];
 
@@ -35,7 +39,7 @@ export function createApp({ db, secret, now = () => new Date(), wrapRepo = repo 
   app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
   app.get('/api/policies', (_req, res) => res.json({
     ...POLICY, today: kstParts(now()).date, periods: periods(), nightPledge: NIGHT_PLEDGE, categories: CATEGORIES, roles: ROLES, statuses: STATUSES,
-    roomTypes: ROOM_TYPES, accountStatuses: ACCOUNT_STATUSES,
+    roomTypes: ROOM_TYPES, accountStatuses: ACCOUNT_STATUSES, violationTypes: VIOLATION_TYPES,
   }));
   app.get('/api/dashboard', (req, res) => {
     const date = req.query.date === undefined ? kstParts(now()).date : v.date(req.query.date);
@@ -48,6 +52,11 @@ export function createApp({ db, secret, now = () => new Date(), wrapRepo = repo 
   app.post('/api/auth/login', (req, res) => res.json(auth.login(req.body)));
   app.get('/api/me', login, (req, res) => res.json(req.user));
 
+  // ── 마이페이지: 계정 정보 변경, 위반 이력·제재 적용 여부 ─────────────
+  app.patch('/api/me', login, (req, res) => res.json(auth.updateProfile(req.user, req.body)));
+  app.post('/api/me/password', login, (req, res) => { auth.changePassword(req.user, req.body); res.status(204).end(); });
+  app.get('/api/me/violations', login, (req, res) => res.json(violations.summary(req.user.id)));
+
   // ── 예약 ───────────────────────────────────────────────────
   app.post('/api/reservations', login, (req, res) => {
     const created = reservations.apply(req.user, v.reservationInput(req.body));
@@ -56,8 +65,9 @@ export function createApp({ db, secret, now = () => new Date(), wrapRepo = repo 
   app.get('/api/reservations/mine', login, (req, res) => res.json(repo.mine(req.user.id).map(reservations.view)));
   app.get('/api/reservations', ...manager, (req, res) => {
     const { status, date } = req.query;
-    if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED', 'CANCELLED'].includes(status)) throw bad('status 값이 올바르지 않습니다.');
-    res.json(repo.list({ status, date: date === undefined ? undefined : v.date(date) }).map(reservations.view));
+    const stored = ['PENDING', 'APPROVED', 'CANCEL_REQUESTED', 'REVOKED', 'NO_SHOW', 'REJECTED', 'CANCELLED'];
+    if (status !== undefined && !stored.includes(status)) throw bad('status 값이 올바르지 않습니다.');
+    res.json(repo.list({ status, date: date === undefined ? undefined : v.date(date) }).map(managerView));
   });
   app.get('/api/reservations/:id', login, (req, res) => res.json(reservations.readable(req.user, v.positiveId(req.params.id))));
   app.get('/api/reservations/:id/history', login, (req, res) => {
@@ -78,6 +88,48 @@ export function createApp({ db, secret, now = () => new Date(), wrapRepo = repo 
   app.post('/api/reservations/:id/reject', login, (req, res) => {
     const id = v.positiveId(req.params.id);
     res.json(reservations.reject(req.user, id, v.reasonInput(req.body, '거절 사유')));
+  });
+
+  // 취소 요청 처리·No-Show (담당자)
+  app.post('/api/reservations/:id/cancel-approve', login, (req, res) => {
+    const id = v.positiveId(req.params.id);
+    v.onlyKeys(req.body, ['sameDayViolation'], ['sameDayViolation']);
+    if (typeof req.body.sameDayViolation !== 'boolean') throw bad('sameDayViolation은 true/false여야 합니다.');
+    res.json(reservations.approveCancel(req.user, id, req.body));
+  });
+  app.post('/api/reservations/:id/cancel-deny', login, (req, res) => {
+    const id = v.positiveId(req.params.id);
+    res.json(reservations.denyCancel(req.user, id, v.reasonInput(req.body, '반려 사유')));
+  });
+  app.post('/api/reservations/:id/no-show', login, (req, res) => {
+    const id = v.positiveId(req.params.id);
+    const body = req.body ?? {};
+    v.onlyKeys(body, ['description']);
+    const description = body.description === undefined || body.description === '' ? null : v.text(body.description, '내용', 2, 200);
+    res.json(reservations.markNoShow(req.user, id, description));
+  });
+
+  // ── 이용규칙 위반 (담당자 입력·철회, 이용자는 마이페이지에서 조회) ──────
+  app.post('/api/reservations/:id/violations', login, (req, res) => {
+    const id = v.positiveId(req.params.id);
+    v.onlyKeys(req.body, ['type', 'description'], ['type']);
+    if (!Object.hasOwn(VIOLATION_TYPES, req.body.type)) throw bad(`위반 유형은 ${Object.keys(VIOLATION_TYPES).join(', ')} 중 하나여야 합니다.`);
+    const description = req.body.description === undefined || req.body.description === '' ? null : v.text(req.body.description, '위반 내용', 2, 200);
+    res.status(201).json(violations.record(req.user, id, { type: req.body.type, description }));
+  });
+  app.get('/api/manage/violations', ...manager, (req, res) => {
+    const { status, userId } = req.query;
+    if (status !== undefined && !['ACTIVE', 'VOIDED'].includes(status)) throw bad('status 값이 올바르지 않습니다.');
+    res.json(repo.violations({ status, userId: userId === undefined ? undefined : v.positiveId(userId) }));
+  });
+  app.get('/api/manage/users/:id/violations', ...manager, (req, res) => {
+    const id = v.positiveId(req.params.id);
+    if (!repo.user(id)) throw missing('회원');
+    res.json(violations.summary(id));
+  });
+  app.post('/api/violations/:id/void', login, (req, res) => {
+    const id = v.positiveId(req.params.id);
+    res.json(violations.void(req.user, id, v.reasonInput(req.body, '철회 사유')));
   });
 
   // ── 강의실·알림 관리 (담당자) ────────────────────────────────

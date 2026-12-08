@@ -5,6 +5,7 @@ import { AppError, conflict, forbidden, unauthorized } from './errors.js';
 import { hashPassword, verifyPassword } from './password.js';
 import { onlyKeys, text } from './validate.js';
 import { bad } from './errors.js';
+import { inTransaction } from './transaction.js';
 
 const ISSUER = 'classroom-reservation';
 const AUDIENCE = 'classroom-reservation-web';
@@ -36,13 +37,24 @@ export function createAuth(db, secret) {
       if (!['STUDENT', 'STAFF'].includes(role)) throw bad('가입 신분은 STUDENT(학생) 또는 STAFF(교직원)만 선택할 수 있습니다.');
       const department = body.department === undefined || body.department === '' ? null : text(body.department, '소속', 2, 40);
       if (role === 'STAFF' && !department) throw bad('교직원 가입은 소속(학과·부서)을 입력해야 합니다.');
-      if (findByEmail(email)) throw conflict('EMAIL_TAKEN', '이미 가입된 이메일입니다.');
       const { salt, hash } = hashPassword(password);
+      const status = role === 'STAFF' ? 'PENDING' : 'ACTIVE';
       try {
-        const status = role === 'STAFF' ? 'PENDING' : 'ACTIVE';
-        const result = db.prepare('INSERT INTO users (email, name, role, department, status, salt, password_hash) VALUES (?, ?, ?, ?, ?, ?, ?)')
-          .run(email, name, role, department, status, salt, hash);
-        return publicUser(findById(Number(result.lastInsertRowid)));
+        return inTransaction(db, () => {
+          const existing = findByEmail(email);
+          if (existing && existing.status !== 'REJECTED') throw conflict('EMAIL_TAKEN', '이미 가입된 이메일입니다.');
+          if (existing) {
+            // 가입이 거절된 이메일은 다시 가입할 수 있습니다. 거절된 계정은 로그인한 적이 없어
+            // 예약·위반 기록이 없으므로 같은 행을 새 가입 정보로 덮어쓰고 심사 기록을 비웁니다.
+            db.prepare(`UPDATE users SET name = ?, role = ?, department = ?, status = ?, salt = ?, password_hash = ?,
+              reviewed_by = NULL, reviewed_at = NULL, review_reason = NULL, created_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+              WHERE id = ? AND status = 'REJECTED'`).run(name, role, department, status, salt, hash, existing.id);
+            return publicUser(findById(existing.id));
+          }
+          const result = db.prepare('INSERT INTO users (email, name, role, department, status, salt, password_hash) VALUES (?, ?, ?, ?, ?, ?, ?)')
+            .run(email, name, role, department, status, salt, hash);
+          return publicUser(findById(Number(result.lastInsertRowid)));
+        });
       } catch (error) {
         // 같은 이메일로 거의 동시에 가입하면 위 검사를 둘 다 통과할 수 있으므로 UNIQUE 제약 오류도 409로 바꿉니다.
         if (String(error.message).includes('UNIQUE')) throw conflict('EMAIL_TAKEN', '이미 가입된 이메일입니다.');
@@ -65,6 +77,36 @@ export function createAuth(db, secret) {
         algorithm: 'HS256', subject: String(user.id), issuer: ISSUER, audience: AUDIENCE, expiresIn: TOKEN_TTL,
       });
       return { accessToken, user: publicUser(user) };
+    },
+
+    /** 마이페이지: 이름·소속 변경 (이메일·신분은 변경 불가: 신분 변경은 담당자만) */
+    updateProfile(actor, body) {
+      onlyKeys(body, ['name', 'department']);
+      if (!Object.keys(body).length) throw bad('변경할 항목을 하나 이상 보내세요.');
+      const current = findById(actor.id);
+      const name = body.name === undefined ? current.name : text(body.name, '이름', 1, 30);
+      let department = current.department;
+      if (body.department !== undefined) department = body.department === '' ? null : text(body.department, '소속', 2, 40);
+      if (current.role === 'STAFF' && !department) throw bad('교직원은 소속을 비울 수 없습니다.');
+      db.prepare('UPDATE users SET name = ?, department = ? WHERE id = ?').run(name, department, actor.id);
+      return publicUser(findById(actor.id));
+    },
+
+    /** 마이페이지: 비밀번호 변경 (현재 비밀번호 확인 필수) */
+    changePassword(actor, body) {
+      onlyKeys(body, ['currentPassword', 'newPassword'], ['currentPassword', 'newPassword']);
+      const { currentPassword, newPassword } = body;
+      if (typeof currentPassword !== 'string' || typeof newPassword !== 'string') throw bad();
+      const user = findById(actor.id);
+      if (!verifyPassword(currentPassword, user.salt, user.password_hash)) {
+        throw new AppError(400, 'WRONG_PASSWORD', '현재 비밀번호가 올바르지 않습니다.');
+      }
+      if (newPassword.length < 8 || newPassword.length > 64 || !/[A-Za-z]/.test(newPassword) || !/\d/.test(newPassword)) {
+        throw bad('새 비밀번호는 영문과 숫자를 포함해 8~64자로 입력하세요.');
+      }
+      if (newPassword === currentPassword) throw bad('새 비밀번호가 현재 비밀번호와 같습니다.');
+      const { salt, hash } = hashPassword(newPassword);
+      db.prepare('UPDATE users SET salt = ?, password_hash = ? WHERE id = ?').run(salt, hash, actor.id);
     },
 
     /** Authorization: Bearer <JWT> 검증 → req.user. 역할은 토큰이 아니라 DB에서 다시 읽습니다. */

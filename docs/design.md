@@ -1,4 +1,4 @@
-# 강의실 예약 관리 시스템 — 설계 (v0.3, 2026-12-08)
+# 강의실 예약 관리 시스템 — 설계 (v0.4, 2026-12-08)
 
 > 보고서 02장(설계)의 초안입니다. ❓ 표시는 확정이 필요한 결정입니다.
 
@@ -30,6 +30,7 @@
 ```
 
 - 교직원은 이용 시간 제한이 없으므로 스스로 선택만으로 활성화하지 않고 담당자가 확인합니다.
+- 거절된 이메일은 다시 가입할 수 있습니다(같은 행을 새 가입 정보로 덮어쓰고 심사 기록 초기화, 다시 승인 대기부터). 거절 계정은 로그인한 적이 없어 예약·위반 기록이 없으므로 안전합니다.
 - PENDING·REJECTED 계정은 로그인 403(ACCOUNT_PENDING / ACCOUNT_REJECTED, 거절 사유 안내). 비밀번호가 틀리면 상태를 알려 주지 않습니다.
 - 담당자는 활성 계정의 신분을 학생↔교직원으로 변경할 수 있습니다. 교직원 전용 강의실에 예정 예약이 있으면 학생으로 변경 불가(409).
 
@@ -56,11 +57,16 @@ rooms (id, name UNIQUE, location, room_type[CLASSROOM|SEMINAR|MEETING|STUDY], ca
        allow_student, allow_staff, sort_order, is_active, created_at, updated_at)
 reservations (id, room_id FK, user_id FK, date, start_hour, end_hour,
               title, category, headcount, status, reject_reason,
-              night_pledge_version, night_pledge_at, created_at, updated_at)
+              night_pledge_version, night_pledge_at, cancel_requested_at, created_at, updated_at)
 reservation_history (id, reservation_id FK, actor_id FK, action,
                      from_status, to_status, reason, cause_history_id FK, created_at)
 daily_notices (date PK, content, updated_by FK, updated_at)
+violations (id, user_id FK, reservation_id FK, type[SAME_DAY_CANCEL|NO_SHOW|POOR_CLEANUP|OTHER], description,
+            status[ACTIVE|VOIDED], recorded_by FK, created_at, voided_by FK, voided_at, void_reason)
 ```
+
+- **위반 이력은 예약과 별도 테이블**(violations)로 관리: 한 예약에 여러 유형의 위반이 붙을 수 있고, 제재 판단(누적)의 근거가 되며, 잘못 입력한 위반은 삭제 대신 철회(VOIDED)해 기록을 남김
+- 같은 예약·같은 유형의 유효 위반은 1건만 (부분 UNIQUE 인덱스가 최종 방어선)
 
 - `title`(2~30자)은 대시보드에 **공개 표시**되는 이용 명칭 (예: "연구세미나2"). 신청자 이름은 공개하지 않음
 - `category`: CLASS(수업)·SEMINAR(세미나)·STUDY(스터디)·MEETING(회의)·EVENT(행사)·ETC → 대시보드 블록 색상
@@ -76,24 +82,50 @@ daily_notices (date PK, content, updated_by FK, updated_at)
 - 상단 날짜 선택(이전/다음 날, 요일 표시), 로그인 없이 조회
 
 - 겹침 조건: `a.start_hour < b.end_hour AND b.start_hour < a.end_hour` (10~12와 12~14는 겹치지 않음)
-- 최종 방어선: DB 트리거가 같은 강의실·시간에 APPROVED가 두 건 생기는 UPDATE를 거부
+- 최종 방어선: DB 트리거가 같은 강의실·시간에 자리를 점유하는 예약(승인·취소 요청·No-Show)이 두 건 생기는 UPDATE를 거부
 
-## 5. 상태전이도
+## 5. 상태전이도 (이용 내역 상태)
 
 ```
-                 담당자 승인                     이용 종료 시각 경과(조회 시 판정)
-  [PENDING] ─────────────────▶ [APPROVED] ───────────────────▶ (COMPLETED)
-     │  │                          │
-     │  │ 담당자 거절(사유)          │ 본인 취소(시작 전) / 강의실 운영 중지(담당자)
-     │  │ 겹치는 예약 승인 시 자동 거절 ▼
-     │  ▼                       [CANCELLED]
-     │ [REJECTED]                   ▲
-     └──── 본인 취소 ───────────────┘
+                 담당자 승인                          이용 종료 시각 경과(조회 시 판정)
+  [승인 대기] ───────────────▶ [승인] ───────────────────────────▶ (이용 완료)
+   PENDING                    APPROVED                              COMPLETED
+     │  │                      │   │  ▲                     
+     │  │ 담당자 거절(사유)     │   │  │ 담당자 반려(사유)
+     │  │ 겹침 승인 시 자동 거절 │   ▼  │
+     │  ▼                      │ [취소 요청] ──담당자 승인 취소──▶ [승인 취소]
+     │ [거절]                  │  CANCEL_REQUESTED (+당일 취소 위반)  REVOKED
+     │  REJECTED               │                                     ▲
+     │                         │ 시작 후 담당자 No-Show 처리           │ 강의실 운영 중지
+     │                         ▼                                     │ (승인·취소 요청 → 승인 취소)
+     │                       [No-Show] (+노쇼 위반 자동 기록)
+     │                         NO_SHOW
+     └── 본인 취소(시작 전) ──▶ [취소] CANCELLED
 
-  · REJECTED · CANCELLED · COMPLETED는 종료 상태 → 모든 변경 거절(409)
-  · 시작 시각이 지난 PENDING은 승인·수정 불가 → 화면에 (EXPIRED)로 표시
-  · COMPLETED·EXPIRED는 DB 값이 아니라 "현재 시각 기준 표시 상태" (배치 작업 없이 항상 정확)
+  · 승인 대기 중 취소는 즉시(자리를 차지하지 않으므로), 승인된 예약의 취소는 "취소 요청 → 담당자 처리"
+  · 취소 요청 중에도 자리는 유지(다른 사람이 신청 불가) → 승인 취소되면 비워짐
+  · 거절·취소·승인 취소·No-Show·이용 완료는 종료 상태 → 상태 변경 거절(409). 위반 기록만 추가 가능
+  · 이용 완료·기한 만료(EXPIRED)는 DB 값이 아니라 현재 시각 기준 표시 상태 (배치 작업 없이 항상 정확)
 ```
+
+## 5-1. 이용규칙 위반
+
+| 위반 유형 | 기록 방법 | 기록 가능한 이용 내역 |
+|---|---|---|
+| 당일 취소 | 취소 요청을 승인 취소할 때 함께 기록(선택) 또는 별도 입력 | 취소 요청·승인 취소 상태이고, **취소 요청 시각이 이용 날짜와 같은 날(KST)** |
+| 노쇼(당일 무통보 미이용) | No-Show 처리 시 **자동 기록** | No-Show 상태 |
+| 사용 후 정리 미흡 | 담당자 입력 | 이용이 시작된 승인 예약 |
+| 기타 | 담당자 입력, **내용 필수** | 승인된 적이 있는 예약 |
+
+- 입력·철회: 담당자만. 철회는 사유 필수, 기록은 남고 제재 집계에서만 제외
+- 이용자: 마이페이지에서 본인 위반 이력과 **제재 적용 여부** 확인 (다른 이용자 이력은 비공개)
+- 제재 기준: 추후 적용 예정. `rules.js`의 `sanctionFor()`가 유효 위반 목록으로 제재 여부를 판단하도록 자리만 마련 (현재는 항상 "적용 중인 제재 없음")
+
+## 5-2. 마이페이지
+
+- 계정 정보 확인(이메일·신분·소속), 이름·소속 변경 (이메일·신분은 변경 불가: 신분은 담당자만)
+- 비밀번호 변경: 현재 비밀번호 확인 필수, 새 비밀번호 규칙(영문+숫자 8~64자)
+- 위반 이력·제재 적용 여부
 
 ## 6. 행동별 실행 주체와 조건 (서버 검사 순서: 인증 → 권한 → 상태·조건 → 저장)
 
@@ -101,19 +133,27 @@ daily_notices (date PK, content, updated_by FK, updated_at)
 |---|---|---|---|
 | 신청 | STUDENT·STAFF | 강의실 활성, **대여 가능 대상**, 운영 시간, 야간 서약, 미시작·30일 이내, 인원, 본인 시간 중복 없음, 학생 3시간, **같은 강의실·시간 APPROVED 없음** | 400 / 404 / 409 SLOT_TAKEN |
 | 수정 | 신청자 본인 | PENDING, 신청 조건 재검사 | 403 / 409 |
-| 취소 | 신청자 본인 | PENDING·APPROVED, 시작 전 | 403 / 409 TOO_LATE |
+| 취소 / 취소 요청 | 신청자 본인 | 시작 전. PENDING → 즉시 취소, APPROVED → 취소 요청 | 403 / 409 TOO_LATE |
+| 승인 취소 | MANAGER | CANCEL_REQUESTED. 당일 취소 위반을 함께 기록하려면 당일 요청이어야 함(아니면 전체 거절) | 403 / 409 |
+| 취소 요청 반려 | MANAGER | CANCEL_REQUESTED, 사유 필수 → 다시 APPROVED | 400 / 403 / 409 |
+| No-Show 처리 | MANAGER | APPROVED, 이용 시작 시각 이후 → NO_SHOW + 노쇼 위반 | 403 / 409 NOT_STARTED |
+| 위반 기록 | MANAGER | 유형별 조건(5-1), 같은 예약·유형 중복 불가 | 400 / 403 / 409 |
+| 위반 철회 | MANAGER | 유효(ACTIVE) 위반, 사유 필수 | 403 / 409 |
 | 승인 | MANAGER | PENDING, 시작 전, 강의실 활성, 트랜잭션 안에서 APPROVED 겹침 재확인 → **겹치는 PENDING 자동 거절(안내문)** | 403 / 409 |
 | 거절 | MANAGER | PENDING, 사유 2~200자 | 400 / 403 / 409 |
 | 강의실 수정 | MANAGER | 예정 예약 인원보다 수용 인원을 줄이거나, 예정 예약이 있는 신분을 대여 대상에서 빼면 거절 | 409 |
 | 강의실 삭제 | MANAGER | **예약 기록이 한 건도 없을 때만** 실제 삭제. 기록이 있으면 거절하고 운영 중지 안내 | 409 ROOM_HAS_RESERVATIONS |
-| 강의실 운영 중지 | MANAGER | 행은 보존. 예정 PENDING→REJECTED, 예정 APPROVED→CANCELLED, 사유 기록 (한 트랜잭션) | 403 / 404 / 409 |
+| 강의실 운영 중지 | MANAGER | 행은 보존. 예정 PENDING→REJECTED, 예정 APPROVED·취소 요청→REVOKED, 사유 기록 (한 트랜잭션) | 403 / 404 / 409 |
 | 교직원 가입 승인·거절 | MANAGER | 대상 계정이 PENDING | 403 / 409 |
 | 신분 변경 | MANAGER | 대상 계정 ACTIVE, 담당자 계정 제외 | 403 / 409 |
 
 ### 트랜잭션 경계 (`BEGIN IMMEDIATE` … `COMMIT` / 오류 시 `ROLLBACK`)
 1. **승인**: 예약 APPROVED + 이력 + 겹치는 PENDING N건 REJECTED + AUTO_REJECT 이력 N건
 2. **강의실 비활성화**: 강의실 상태 + 예정 예약 일괄 처리 + 이력
-3. 그 밖의 모든 상태 변경: 상태 + 이력
+3. **승인 취소 + 당일 취소 위반**: 예약 REVOKED + 이력 + 위반 (위반 조건이 안 맞으면 전체 롤백)
+4. **No-Show 처리**: 예약 NO_SHOW + 이력 + 노쇼 위반
+5. **거절된 이메일 재가입**: 기존 계정 상태 재확인 + 덮어쓰기
+6. 그 밖의 모든 상태 변경: 상태 + 이력
 
 ## 7. API
 
@@ -130,7 +170,17 @@ daily_notices (date PK, content, updated_by FK, updated_at)
 | GET | /api/reservations?status=&date= | MANAGER | 전체·대기 목록 |
 | GET | /api/reservations/:id | 본인·MANAGER | 상세 |
 | PATCH | /api/reservations/:id | 본인 | 대기 중 수정 |
-| POST | /api/reservations/:id/cancel | 본인 | 취소 |
+| POST | /api/reservations/:id/cancel | 본인 | 취소(대기) / 취소 요청(승인) |
+| POST | /api/reservations/:id/cancel-approve | MANAGER | 승인 취소 {sameDayViolation} |
+| POST | /api/reservations/:id/cancel-deny | MANAGER | 취소 요청 반려 {reason} |
+| POST | /api/reservations/:id/no-show | MANAGER | No-Show 처리 + 노쇼 위반 |
+| POST | /api/reservations/:id/violations | MANAGER | 위반 기록 {type, description} |
+| GET | /api/manage/violations?status=&userId= | MANAGER | 위반 이력 목록 |
+| GET | /api/manage/users/:id/violations | MANAGER | 회원별 위반·제재 |
+| POST | /api/violations/:id/void | MANAGER | 위반 철회 {reason} |
+| PATCH | /api/me | 로그인 | 마이페이지: 이름·소속 변경 |
+| POST | /api/me/password | 로그인 | 마이페이지: 비밀번호 변경 |
+| GET | /api/me/violations | 로그인 | 마이페이지: 내 위반 이력·제재 적용 여부 |
 | POST | /api/reservations/:id/approve | MANAGER | 승인 + 자동 거절 |
 | POST | /api/reservations/:id/reject | MANAGER | 거절(사유) |
 | GET | /api/reservations/:id/history | 본인·MANAGER | 변경 이력 |
@@ -149,12 +199,13 @@ daily_notices (date PK, content, updated_by FK, updated_at)
 |---|---|
 | 정상 처리 | 신청 → 승인 → 공개 대시보드에 RESERVED 표시 |
 | 인증·권한 위반 | 토큰 없이 신청 401, 남의 예약 취소 403, 학생이 승인 403 |
-| 입력·상태 오류 | 필수값 누락 400, 18시 이후 서약 미동의 400, 30일 초과 400, 취소된 예약 승인 409 |
+| 입력·상태 오류 | 필수값 누락 400, 19시 이후 서약 미동의 400, 30일 초과 400, 취소된 예약 승인 409 |
 | 신분별 규칙 | 학생 하루 3시간 초과 409, 교직원 5시간 허용 |
 | 중복 요청 | 같은 신청 두 번 → 레코드 1건, 같은 승인 두 번 → 두 번째 409 |
 | 시간 겹침 | 겹치는 신청 중 하나 승인 → 나머지 자동 거절(안내문), 경계 시간 허용 |
 | 처리 도중 오류 | 자동 거절 이력 저장 실패 주입 → 승인까지 전부 롤백 |
 | 동시성 | 서버 2개가 겹치는 두 예약을 동시에 승인 → 하나만 성공 |
+| 이용 상태·위반 | 취소 요청→승인 취소/반려, 당일 취소 위반(당일 아니면 롤백), No-Show 시작 전 거절·위반 자동 기록·저장 실패 롤백, 유형별 입력 조건, 철회, 마이페이지 비공개 |
 
 ## 9. 재사용 계획 (보고서 03장 "재사용 범위")
 

@@ -21,6 +21,8 @@
       <button v-if="isManager" :class="{ active: tab === 'users' }" @click="go('users')">
         회원 관리<span v-if="pendingUserCount" class="count">{{ pendingUserCount }}</span>
       </button>
+      <button v-if="isManager" :class="{ active: tab === 'violations' }" @click="go('violations')">위반 관리</button>
+      <button v-if="user" :class="{ active: tab === 'mypage' }" @click="go('mypage')">마이페이지</button>
     </nav>
     <div class="who">
       <template v-if="user">
@@ -180,7 +182,8 @@
               <div v-if="r.rejectReason" class="reason">{{ r.rejectReason }}</div></td>
             <td class="actions">
               <button v-if="r.displayStatus === 'PENDING'" class="ghost" @click="startEdit(r)">수정</button>
-              <button v-if="['PENDING', 'APPROVED'].includes(r.displayStatus)" class="danger" @click="cancel(r)" :disabled="busy">취소</button>
+              <button v-if="r.displayStatus === 'PENDING'" class="danger" @click="cancel(r)" :disabled="busy">취소</button>
+              <button v-if="r.displayStatus === 'APPROVED' && !isStarted(r)" class="danger" @click="cancel(r)" :disabled="busy">취소 요청</button>
               <button class="ghost" @click="toggleHistory(r.id)">이력</button>
             </td>
           </tr>
@@ -198,7 +201,8 @@
     <div class="filter-bar">
       <h2>예약 관리</h2>
       <select v-model="manageFilter.status" @change="loadManage">
-        <option value="PENDING">승인 대기</option><option value="APPROVED">승인</option>
+        <option value="PENDING">승인 대기</option><option value="CANCEL_REQUESTED">취소 요청</option>
+        <option value="APPROVED">승인 · 이용 완료</option><option value="NO_SHOW">No-Show</option><option value="REVOKED">승인 취소</option>
         <option value="REJECTED">거절</option><option value="CANCELLED">취소</option><option value="">전체</option>
       </select>
       <input type="date" v-model="manageFilter.date" @change="loadManage">
@@ -217,11 +221,20 @@
           <td>{{ r.headcount }}</td>
           <td><span :class="['status', 'st-' + r.displayStatus]">{{ policies.statuses[r.displayStatus] }}</span>
             <div v-if="conflictIds.has(r.id)" class="reason">같은 시간 대기 신청 있음 · 승인 시 나머지 자동 거절</div>
+            <div v-if="r.sameDayCancel" class="reason warn">이용 당일 취소 요청</div>
             <div v-if="r.rejectReason" class="reason">{{ r.rejectReason }}</div></td>
-          <td class="actions" v-if="r.displayStatus === 'PENDING'">
-            <button class="primary" @click="approve(r)" :disabled="busy">승인</button>
-            <button class="danger" @click="reject(r)" :disabled="busy">거절</button>
-          </td><td v-else></td>
+          <td class="actions">
+            <template v-if="r.displayStatus === 'PENDING'">
+              <button class="primary" @click="approve(r)" :disabled="busy">승인</button>
+              <button class="danger" @click="reject(r)" :disabled="busy">거절</button>
+            </template>
+            <template v-if="r.status === 'CANCEL_REQUESTED'">
+              <button class="primary" @click="approveCancel(r)" :disabled="busy">승인 취소</button>
+              <button class="ghost" @click="denyCancel(r)" :disabled="busy">반려</button>
+            </template>
+            <button v-if="r.status === 'APPROVED' && isStarted(r)" class="danger" @click="noShow(r)" :disabled="busy">No-Show</button>
+            <button v-if="['APPROVED', 'CANCEL_REQUESTED', 'REVOKED', 'NO_SHOW'].includes(r.status)" class="ghost" @click="openViolation(r)">위반 기록</button>
+          </td>
         </tr>
       </tbody>
     </table>
@@ -310,6 +323,101 @@
       </tbody>
     </table>
   </main>
+
+  <!-- ───────── 위반 관리 (담당자) ───────── -->
+  <main v-else-if="tab === 'violations'">
+    <div class="filter-bar">
+      <h2>이용규칙 위반 이력</h2>
+      <select v-model="violationFilter" @change="loadViolations">
+        <option value="ACTIVE">유효</option><option value="VOIDED">철회됨</option><option value="">전체</option>
+      </select>
+    </div>
+    <p class="muted">위반은 [예약 관리]에서 이용 내역별로 입력합니다. 잘못 입력한 위반은 삭제하지 않고 철회해 기록을 남깁니다.</p>
+    <p v-if="!allViolations.length" class="muted">해당하는 위반 기록이 없습니다.</p>
+    <table v-else class="list">
+      <thead><tr><th>기록일</th><th>이용자</th><th>이용 내역</th><th>위반 유형</th><th>내용</th><th>기록자</th><th>상태</th><th></th></tr></thead>
+      <tbody>
+        <tr v-for="v in allViolations" :key="v.id" :class="{ inactive: v.status === 'VOIDED' }">
+          <td>{{ v.createdAt.slice(0, 10) }}</td>
+          <td>{{ v.userName }}<div class="reason">{{ v.userEmail }}</div></td>
+          <td>#{{ v.reservationId }} {{ v.date }} {{ v.startHour }}~{{ v.endHour }}시<div class="reason">{{ v.roomName }} · {{ v.title }}</div></td>
+          <td><span class="status st-REJECTED">{{ policies.violationTypes[v.type] }}</span></td>
+          <td>{{ v.description || '-' }}</td>
+          <td>{{ v.recordedBy }}</td>
+          <td>{{ v.status === 'ACTIVE' ? '유효' : '철회' }}<div v-if="v.voidReason" class="reason">{{ v.voidedBy }}: {{ v.voidReason }}</div></td>
+          <td class="actions"><button v-if="v.status === 'ACTIVE'" class="ghost" @click="voidViolation(v)" :disabled="busy">철회</button></td>
+        </tr>
+      </tbody>
+    </table>
+  </main>
+
+  <!-- ───────── 마이페이지 ───────── -->
+  <main v-else-if="tab === 'mypage'" class="mypage">
+    <h2>마이페이지</h2>
+    <div class="mypage-grid">
+      <form class="card" @submit.prevent="saveProfile">
+        <h3>계정 정보</h3>
+        <p class="kv"><span>이메일</span><b>{{ user.email }}</b></p>
+        <p class="kv"><span>신분</span><b>{{ roleLabel(user.role) }}</b> <small class="muted">(신분 변경은 담당 부서에 문의)</small></p>
+        <label>이름<input v-model.trim="profileForm.name" required maxlength="30"></label>
+        <label>소속<input v-model.trim="profileForm.department" maxlength="40" :required="user.role === 'STAFF'" placeholder="학과·부서"></label>
+        <button class="primary" :disabled="busy">정보 저장</button>
+      </form>
+      <form class="card" @submit.prevent="savePassword">
+        <h3>비밀번호 변경</h3>
+        <label>현재 비밀번호<input type="password" v-model="passwordForm.currentPassword" required autocomplete="current-password"></label>
+        <label>새 비밀번호<input type="password" v-model="passwordForm.newPassword" required minlength="8" maxlength="64" autocomplete="new-password"></label>
+        <label>새 비밀번호 확인<input type="password" v-model="passwordForm.confirm" required autocomplete="new-password"></label>
+        <button class="primary" :disabled="busy">비밀번호 변경</button>
+      </form>
+    </div>
+
+    <template v-if="canReserve && myViolations">
+      <h2 style="margin-top: 28px">이용규칙 위반 이력</h2>
+      <div :class="['card', 'sanction', { applied: myViolations.sanction.applied }]">
+        <b>제재 적용 여부: {{ myViolations.sanction.applied ? '적용 중' : '없음' }}</b>
+        <span>{{ myViolations.sanction.message }}</span>
+        <span class="muted">유효 위반 {{ myViolations.sanction.total }}건
+          <template v-for="(label, key) in policies.violationTypes" :key="key"> · {{ label }} {{ myViolations.sanction.counts[key] }}</template></span>
+      </div>
+      <p v-if="!myViolations.violations.length" class="muted">위반 이력이 없습니다.</p>
+      <table v-else class="list">
+        <thead><tr><th>기록일</th><th>이용 내역</th><th>위반 유형</th><th>내용</th><th>상태</th></tr></thead>
+        <tbody>
+          <tr v-for="v in myViolations.violations" :key="v.id" :class="{ inactive: v.status === 'VOIDED' }">
+            <td>{{ v.createdAt.slice(0, 10) }}</td>
+            <td>{{ v.date }} {{ v.startHour }}~{{ v.endHour }}시 · {{ v.roomName }}<div class="reason">{{ v.title }}</div></td>
+            <td>{{ policies.violationTypes[v.type] }}</td>
+            <td>{{ v.description || '-' }}</td>
+            <td>{{ v.status === 'ACTIVE' ? '유효' : '철회됨' }}<div v-if="v.voidReason" class="reason">{{ v.voidReason }}</div></td>
+          </tr>
+        </tbody>
+      </table>
+    </template>
+  </main>
+
+  <!-- ───────── 위반 기록 입력 (담당자) ───────── -->
+  <div v-if="violationTarget" class="modal-back" @click.self="violationTarget = null">
+    <form class="modal" @submit.prevent="submitViolation">
+      <h3>이용규칙 위반 기록</h3>
+      <p class="muted">#{{ violationTarget.id }} {{ violationTarget.date }} {{ violationTarget.startHour }}~{{ violationTarget.endHour }}시 ·
+        {{ violationTarget.roomName }} · {{ violationTarget.userName }} ({{ policies.statuses[violationTarget.displayStatus] }})</p>
+      <div class="card">
+        <label>위반 유형
+          <select v-model="violationForm.type" required>
+            <option v-for="(label, key) in policies.violationTypes" :key="key" :value="key">{{ label }}</option>
+          </select>
+        </label>
+        <label>내용 <small class="muted">{{ violationForm.type === 'OTHER' ? '(필수)' : '(선택)' }}</small>
+          <textarea v-model="violationForm.description" maxlength="200" :required="violationForm.type === 'OTHER'"></textarea>
+        </label>
+      </div>
+      <div class="actions" style="margin-top: 12px">
+        <button class="primary" :disabled="busy">기록</button>
+        <button type="button" class="ghost" @click="violationTarget = null">닫기</button>
+      </div>
+    </form>
+  </div>
 
   <!-- ───────── 야간 이용 서약서 ───────── -->
   <div v-if="showPledge" class="modal-back" @click.self="showPledge = false">

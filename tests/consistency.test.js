@@ -33,7 +33,7 @@ test('C02 신청 도중 오류: 이력 저장 실패 시 예약 행도 남지 �
   assert.equal(f.count('SELECT COUNT(*) AS n FROM reservation_history'), 0);
 });
 
-test('C03 강의실 비활성화: 삭제 대신 비활성화, 예정 대기→거절·승인→취소를 한 번에 처리하고 과거 기록은 보존', async t => {
+test('C03 강의실 비활성화: 삭제 대신 비활성화, 예정 대기→거절·승인→승인 취소를 한 번에 처리하고 과거 기록은 보존', async t => {
   const f = await fixture(t);
   const pending = await f.apply('student1', { startHour: 9, endHour: 10 });
   const approved = await f.apply('student2', { startHour: 13, endHour: 14 });
@@ -44,7 +44,7 @@ test('C03 강의실 비활성화: 삭제 대신 비활성화, 예정 대기→�
   assert.equal(res.status, 200);
   assert.equal(res.data.room.isActive, false);
   assert.equal(f.row(pending.data.id).status, 'REJECTED');
-  assert.equal(f.row(approved.data.id).status, 'CANCELLED');
+  assert.equal(f.row(approved.data.id).status, 'REVOKED');
   assert.match(f.row(approved.data.id).reject_reason, /천장 누수 공사/);
   assert.equal(f.row(other.data.id).status, 'PENDING', '다른 강의실은 영향 없음');
   assert.ok(f.db.prepare('SELECT 1 FROM rooms WHERE id = 3').get(), '행은 삭제되지 않음');

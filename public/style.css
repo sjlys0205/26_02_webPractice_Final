@@ -108,3 +108,14 @@ tr.inactive { opacity: .5; }
 .radio-row input { width: auto; }
 .room-form { margin-bottom: 16px; }
 .room-form h3 { margin: 0; font-size: 16px; }
+
+/* 마이페이지·위반 */
+.mypage-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+.card h3 { margin: 0 0 4px; font-size: 16px; }
+.kv { margin: 0; display: flex; gap: 10px; align-items: baseline; }
+.kv span { color: var(--muted); width: 48px; }
+.sanction { flex-direction: column; gap: 4px; margin-bottom: 12px; border-left: 4px solid var(--accent); }
+.sanction.applied { border-left-color: var(--danger); }
+.modal textarea { min-height: 70px; }
+.st-CANCEL_REQUESTED { color: var(--warn); } .st-REVOKED, .st-NO_SHOW { color: var(--danger); }
+.reason.warn { color: var(--warn); }

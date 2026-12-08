@@ -50,5 +50,30 @@ for (let d = 0; d < 3; d++) {
     }
   });
 }
+// 이용 내역·위반 시연: 어제 이학생의 이용 완료 1건(정리 미흡)·No-Show 1건(노쇼), 내일 박학생의 취소 요청 1건
+const yesterday = addDays(today, -1), tomorrow = addDays(today, 1);
+if (!db.prepare('SELECT COUNT(*) AS n FROM reservations WHERE date = ?').get(yesterday).n) {
+  inTransaction(db, () => {
+    const violation = db.prepare('INSERT INTO violations (user_id, reservation_id, type, description, recorded_by) VALUES (?, ?, ?, ?, ?)');
+    const used = Number(insert.run(roomId('302호(세미나실2)'), s1, yesterday, 14, 16, '캡스톤 스터디', 'STUDY', 6, 'APPROVED', null, null).lastInsertRowid);
+    history.run(used, s1, 'APPLY', null, 'PENDING'); history.run(used, manager, 'APPROVE', 'PENDING', 'APPROVED');
+    violation.run(s1, used, 'POOR_CLEANUP', '화이트보드·책상 정리 안 됨', manager);
+    const noShow = Number(insert.run(roomId('303호'), s1, yesterday, 10, 12, '알고리즘 스터디', 'STUDY', 8, 'NO_SHOW', null, null).lastInsertRowid);
+    history.run(noShow, s1, 'APPLY', null, 'PENDING'); history.run(noShow, manager, 'APPROVE', 'PENDING', 'APPROVED');
+    history.run(noShow, manager, 'NO_SHOW', 'APPROVED', 'NO_SHOW');
+    violation.run(s1, noShow, 'NO_SHOW', '10:20까지 입실하지 않음', manager);
+    added += 2;
+  });
+}
+const cancelReq = db.prepare(`SELECT id FROM reservations WHERE date = ? AND title = '발표 리허설'`).get(tomorrow);
+if (!cancelReq) {
+  inTransaction(db, () => {
+    const id = Number(insert.run(roomId('A141'), s2, tomorrow, 15, 17, '발표 리허설', 'MEETING', 4, 'APPROVED', null, null).lastInsertRowid);
+    history.run(id, s2, 'APPLY', null, 'PENDING'); history.run(id, manager, 'APPROVE', 'PENDING', 'APPROVED');
+    db.prepare("UPDATE reservations SET status = 'CANCEL_REQUESTED', cancel_requested_at = ? WHERE id = ?").run(new Date().toISOString(), id);
+    history.run(id, s2, 'CANCEL_REQUEST', 'APPROVED', 'CANCEL_REQUESTED');
+    added++;
+  });
+}
 db.close();
 console.log(`시연 예약 ${added}건을 추가했습니다.`);

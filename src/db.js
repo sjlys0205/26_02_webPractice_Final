@@ -9,7 +9,7 @@ import { hashPassword } from './password.js';
 export const defaultDbPath = fileURLToPath(new URL('../data/app.sqlite', import.meta.url));
 export const DEV_SEED_PASSWORD = 'Campus123!';
 // 스키마가 바뀌면 올립니다. 예전 DB 파일이면 초기화를 안내합니다.
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 const NOW = "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))";
 
@@ -57,10 +57,12 @@ CREATE TABLE IF NOT EXISTS reservations (
   title                TEXT NOT NULL,
   category             TEXT NOT NULL CHECK (category IN ('CLASS','SEMINAR','STUDY','MEETING','EVENT','ETC')),
   headcount            INTEGER NOT NULL CHECK (headcount > 0),
-  status               TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','APPROVED','REJECTED','CANCELLED')),
+  status               TEXT NOT NULL DEFAULT 'PENDING'
+                       CHECK (status IN ('PENDING','APPROVED','CANCEL_REQUESTED','REVOKED','NO_SHOW','REJECTED','CANCELLED')),
   reject_reason        TEXT,
   night_pledge_version TEXT,
   night_pledge_at      TEXT,
+  cancel_requested_at  TEXT,                     -- 승인 예약의 취소 요청 시각(당일 취소 판단 근거)
   created_at           TEXT NOT NULL DEFAULT ${NOW},
   updated_at           TEXT NOT NULL DEFAULT ${NOW},
   CHECK (start_hour >= 9 AND end_hour <= 23 AND start_hour < end_hour)
@@ -72,13 +74,33 @@ CREATE TABLE IF NOT EXISTS reservation_history (
   id               INTEGER PRIMARY KEY AUTOINCREMENT,
   reservation_id   INTEGER NOT NULL REFERENCES reservations(id),
   actor_id         INTEGER NOT NULL REFERENCES users(id),
-  action           TEXT NOT NULL CHECK (action IN ('APPLY','UPDATE','CANCEL','APPROVE','REJECT','AUTO_REJECT','ROOM_CLOSED')),
+  action           TEXT NOT NULL CHECK (action IN ('APPLY','UPDATE','CANCEL','APPROVE','REJECT','AUTO_REJECT','ROOM_CLOSED',
+                                                    'CANCEL_REQUEST','CANCEL_APPROVE','CANCEL_DENY','NO_SHOW')),
   from_status      TEXT,
   to_status        TEXT NOT NULL,
   reason           TEXT,
   cause_history_id INTEGER REFERENCES reservation_history(id),
   created_at       TEXT NOT NULL DEFAULT ${NOW}
 );
+
+-- 이용규칙 위반 이력: 예약 상태와 별도로 관리합니다(제재 판단의 근거).
+-- 잘못 입력한 위반은 지우지 않고 철회(VOIDED)해 기록을 남깁니다.
+CREATE TABLE IF NOT EXISTS violations (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id        INTEGER NOT NULL REFERENCES users(id),
+  reservation_id INTEGER NOT NULL REFERENCES reservations(id),
+  type           TEXT NOT NULL CHECK (type IN ('SAME_DAY_CANCEL','NO_SHOW','POOR_CLEANUP','OTHER')),
+  description    TEXT,
+  status         TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE','VOIDED')),
+  recorded_by    INTEGER NOT NULL REFERENCES users(id),
+  created_at     TEXT NOT NULL DEFAULT ${NOW},
+  voided_by      INTEGER REFERENCES users(id),
+  voided_at      TEXT,
+  void_reason    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_violations_user ON violations(user_id, status);
+-- 최종 방어선: 같은 예약에 같은 유형의 유효한 위반은 한 건만
+CREATE UNIQUE INDEX IF NOT EXISTS uq_violation_active ON violations(reservation_id, type) WHERE status = 'ACTIVE';
 
 CREATE TABLE IF NOT EXISTS daily_notices (
   date       TEXT PRIMARY KEY,
@@ -87,15 +109,16 @@ CREATE TABLE IF NOT EXISTS daily_notices (
   updated_at TEXT NOT NULL DEFAULT ${NOW}
 );
 
--- 최종 방어선: 서비스 코드에 버그가 있어도 같은 강의실·같은 시간에 승인 예약이 두 건 생기지 않게 합니다.
+-- 최종 방어선: 서비스 코드에 버그가 있어도 같은 강의실·같은 시간을 점유하는 예약(승인·취소 요청·No-Show)이
+-- 두 건 생기지 않게 합니다.
 CREATE TRIGGER IF NOT EXISTS trg_no_double_approval
 BEFORE UPDATE OF status ON reservations
-WHEN NEW.status = 'APPROVED'
+WHEN NEW.status IN ('APPROVED','CANCEL_REQUESTED','NO_SHOW') AND OLD.status NOT IN ('APPROVED','CANCEL_REQUESTED','NO_SHOW')
 BEGIN
   SELECT RAISE(ABORT, 'DOUBLE_APPROVAL')
   WHERE EXISTS (
     SELECT 1 FROM reservations r
-    WHERE r.room_id = NEW.room_id AND r.date = NEW.date AND r.status = 'APPROVED' AND r.id <> NEW.id
+    WHERE r.room_id = NEW.room_id AND r.date = NEW.date AND r.status IN ('APPROVED','CANCEL_REQUESTED','NO_SHOW') AND r.id <> NEW.id
       AND r.start_hour < NEW.end_hour AND NEW.start_hour < r.end_hour
   );
 END;

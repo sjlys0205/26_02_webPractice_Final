@@ -74,7 +74,7 @@ export function createRoomService(repo, now = () => new Date()) {
 
     /**
      * 운영 중지(비활성화): 행을 지우지 않고 예약을 막습니다.
-     * 강의실 상태 변경 + 예정된 대기 예약 거절 + 예정된 승인 예약 취소 + 이력 → 하나의 트랜잭션
+     * 강의실 상태 변경 + 예정된 대기 예약 거절 + 예정된 승인 예약 승인 취소 + 이력 → 하나의 트랜잭션
      */
     deactivate(actor, id, reason) {
       requireManager(actor);
@@ -86,7 +86,7 @@ export function createRoomService(repo, now = () => new Date()) {
         const affected = [];
         const message = `강의실 운영 중지: ${reason}`;
         for (const reservation of upcoming(id)) {
-          const toStatus = reservation.status === 'PENDING' ? 'REJECTED' : 'CANCELLED';
+          const toStatus = reservation.status === 'PENDING' ? 'REJECTED' : 'REVOKED'; // 승인·취소 요청 → 승인 취소
           affected.push(repo.setStatus(reservation.id, toStatus, message));
           repo.addHistory({ reservationId: reservation.id, actorId: actor.id, action: 'ROOM_CLOSED', fromStatus: reservation.status, toStatus, reason: message });
         }

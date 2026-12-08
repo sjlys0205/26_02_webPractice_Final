@@ -21,7 +21,7 @@ test('R01 정상: 신청(PENDING) → 승인(APPROVED) → 대시보드 표시, 
   assert.deepEqual(history.data.map(h => h.action), ['APPLY', 'APPROVE']);
 });
 
-test('R02 정상: 대기 중 수정, 본인 취소, 승인 후 시작 전 취소', async t => {
+test('R02 정상: 대기 중 수정, 대기 중 본인 취소(즉시), 승인 후에는 취소 요청', async t => {
   const f = await fixture(t);
   const a = await f.apply('student1');
   const edited = await f.request(`/api/reservations/${a.data.id}`, { token: f.tokens.student1, method: 'PATCH', body: { startHour: 13, endHour: 15 } });
@@ -31,7 +31,7 @@ test('R02 정상: 대기 중 수정, 본인 취소, 승인 후 시작 전 취소
 
   const b = await f.apply('student2');
   await f.act('manager', b.data.id, 'approve');
-  assert.equal((await f.act('student2', b.data.id, 'cancel')).data.status, 'CANCELLED');
+  assert.equal((await f.act('student2', b.data.id, 'cancel')).data.status, 'CANCEL_REQUESTED', '승인된 예약은 바로 취소되지 않고 취소 요청');
 });
 
 // ── 인증·권한 위반: 서버가 거절하고 데이터는 그대로 ─────────────────

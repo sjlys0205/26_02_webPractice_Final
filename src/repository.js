@@ -1,5 +1,7 @@
 // SQL만 담당합니다. 이 파일의 함수는 권한·업무 규칙을 검사하지 않습니다.
 // 무엇을 언제 저장할지(규칙과 트랜잭션 경계)는 서비스 계층이 결정합니다. (과제 2의 분리 방식 유지)
+import { ACTIVE_FOR_USER } from './rules.js';
+
 const NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
 
 const ROOM_SELECT = `SELECT id, name, location, room_type AS roomType, capacity, allow_student AS allowStudent, allow_staff AS allowStaff,
@@ -11,12 +13,24 @@ const USER_SELECT = `SELECT u.id, u.email, u.name, u.role, u.department, u.statu
 const RESERVATION_SELECT = `SELECT r.id, r.room_id AS roomId, rm.name AS roomName, rm.location, rm.room_type AS roomType, rm.allow_student AS roomAllowStudent, rm.allow_staff AS roomAllowStaff,
   r.user_id AS userId, u.name AS userName, u.role AS userRole,
   r.date, r.start_hour AS startHour, r.end_hour AS endHour, r.title, r.category, r.headcount,
-  r.status, r.reject_reason AS rejectReason, r.night_pledge_version AS nightPledgeVersion, r.night_pledge_at AS nightPledgeAt,
+  r.status, r.reject_reason AS rejectReason, r.night_pledge_version AS nightPledgeVersion, r.night_pledge_at AS nightPledgeAt, r.cancel_requested_at AS cancelRequestedAt,
   r.created_at AS createdAt, r.updated_at AS updatedAt
   FROM reservations r JOIN rooms rm ON rm.id = r.room_id JOIN users u ON u.id = r.user_id`;
 
 // 두 시간 구간 [a.start, a.end)와 [b.start, b.end)가 겹치는 조건. 10~12와 12~14는 겹치지 않습니다.
 const OVERLAP = 'r.start_hour < ? AND ? < r.end_hour';
+
+// 상태 목록을 SQL IN 절로. 값은 코드에 고정된 상수만 사용합니다(사용자 입력 아님).
+const sqlIn = statuses => statuses.map(st => `'${st}'`).join(',');
+const USER_ACTIVE = sqlIn(ACTIVE_FOR_USER);
+const UPCOMING = sqlIn(['PENDING', 'APPROVED', 'CANCEL_REQUESTED']);
+
+const VIOLATION_SELECT = `SELECT v.id, v.user_id AS userId, u.name AS userName, u.email AS userEmail, v.reservation_id AS reservationId,
+  r.date, r.start_hour AS startHour, r.end_hour AS endHour, r.title, rm.name AS roomName, r.status AS reservationStatus,
+  v.type, v.description, v.status, v.created_at AS createdAt, rb.name AS recordedBy,
+  v.voided_at AS voidedAt, vb.name AS voidedBy, v.void_reason AS voidReason
+  FROM violations v JOIN users u ON u.id = v.user_id JOIN reservations r ON r.id = v.reservation_id JOIN rooms rm ON rm.id = r.room_id
+  JOIN users rb ON rb.id = v.recorded_by LEFT JOIN users vb ON vb.id = v.voided_by`;
 
 const toRoom = row => row && { ...row, isActive: row.isActive === 1, allowStudent: row.allowStudent === 1, allowStaff: row.allowStaff === 1 };
 
@@ -70,32 +84,33 @@ export function createRepository(db) {
       const sql = `${RESERVATION_SELECT}${where.length ? ' WHERE ' + where.join(' AND ') : ''} ORDER BY r.date, r.start_hour, r.created_at, r.id`;
       return db.prepare(sql).all(...params);
     },
-    /** 같은 강의실·날짜에서 시간이 겹치는 특정 상태의 예약 (먼저 신청한 순) */
-    roomOverlaps(roomId, date, startHour, endHour, status, exceptId = 0) {
-      return db.prepare(`${RESERVATION_SELECT} WHERE r.room_id = ? AND r.date = ? AND r.status = ? AND r.id <> ? AND ${OVERLAP}
-        ORDER BY r.created_at, r.id`).all(roomId, date, status, exceptId, endHour, startHour);
+    /** 같은 강의실·날짜에서 시간이 겹치는 예약 (statuses: 상태 목록, 먼저 신청한 순) */
+    roomOverlaps(roomId, date, startHour, endHour, statuses, exceptId = 0) {
+      return db.prepare(`${RESERVATION_SELECT} WHERE r.room_id = ? AND r.date = ? AND r.status IN (${sqlIn(statuses)}) AND r.id <> ? AND ${OVERLAP}
+        ORDER BY r.created_at, r.id`).all(roomId, date, exceptId, endHour, startHour);
     },
     /** 같은 사용자가 같은 시간에 이미 가진 대기·승인 예약 (다른 강의실 포함) */
     userOverlaps(userId, date, startHour, endHour, exceptId = 0) {
-      return db.prepare(`${RESERVATION_SELECT} WHERE r.user_id = ? AND r.date = ? AND r.status IN ('PENDING','APPROVED') AND r.id <> ? AND ${OVERLAP}`)
+      return db.prepare(`${RESERVATION_SELECT} WHERE r.user_id = ? AND r.date = ? AND r.status IN (${USER_ACTIVE}) AND r.id <> ? AND ${OVERLAP}`)
         .all(userId, date, exceptId, endHour, startHour);
     },
     /** 같은 날 사용자의 대기·승인 예약 시간 합계 */
     userHoursOnDate(userId, date, exceptId = 0) {
       return db.prepare(`SELECT COALESCE(SUM(end_hour - start_hour), 0) AS hours FROM reservations
-        WHERE user_id = ? AND date = ? AND status IN ('PENDING','APPROVED') AND id <> ?`).get(userId, date, exceptId).hours;
+        WHERE user_id = ? AND date = ? AND status IN (${USER_ACTIVE}) AND id <> ?`).get(userId, date, exceptId).hours;
     },
-    /** 아직 시작하지 않은 대기·승인 예약 (today의 hour 시 이후) */
+    /** 아직 시작하지 않은 대기·승인·취소 요청 예약 (today의 hour 시 이후) */
     upcomingForRoom(roomId, today, hour) {
-      return db.prepare(`${RESERVATION_SELECT} WHERE r.room_id = ? AND r.status IN ('PENDING','APPROVED')
+      return db.prepare(`${RESERVATION_SELECT} WHERE r.room_id = ? AND r.status IN (${UPCOMING})
         AND (r.date > ? OR (r.date = ? AND r.start_hour > ?)) ORDER BY r.date, r.start_hour, r.id`).all(roomId, today, today, hour);
     },
     upcomingForUser(userId, today, hour) {
-      return db.prepare(`${RESERVATION_SELECT} WHERE r.user_id = ? AND r.status IN ('PENDING','APPROVED')
+      return db.prepare(`${RESERVATION_SELECT} WHERE r.user_id = ? AND r.status IN (${UPCOMING})
         AND (r.date > ? OR (r.date = ? AND r.start_hour > ?)) ORDER BY r.date, r.start_hour, r.id`).all(userId, today, today, hour);
     },
+    /** 대시보드: 승인되어 자리를 차지한 예약(취소 요청 중 포함) */
     approvedOnDate(date) {
-      return db.prepare(`${RESERVATION_SELECT} WHERE r.date = ? AND r.status = 'APPROVED' ORDER BY r.room_id, r.start_hour`).all(date);
+      return db.prepare(`${RESERVATION_SELECT} WHERE r.date = ? AND r.status IN ('APPROVED','CANCEL_REQUESTED') ORDER BY r.room_id, r.start_hour`).all(date);
     },
 
     // ── 예약 변경 ───────────────────────────────────────────
@@ -110,6 +125,10 @@ export function createRepository(db) {
       db.prepare(`UPDATE reservations SET room_id = ?, date = ?, start_hour = ?, end_hour = ?, title = ?, category = ?, headcount = ?,
         night_pledge_version = ?, night_pledge_at = ?, updated_at = ${NOW} WHERE id = ?`)
         .run(roomId, date, startHour, endHour, title, category, headcount, nightPledgeVersion, nightPledgeAt, id);
+      return reservation(id);
+    },
+    requestCancel(id, at) {
+      db.prepare(`UPDATE reservations SET status = 'CANCEL_REQUESTED', cancel_requested_at = ?, updated_at = ${NOW} WHERE id = ?`).run(at, id);
       return reservation(id);
     },
     setStatus(id, status, rejectReason = null) {
@@ -144,6 +163,27 @@ export function createRepository(db) {
     setUserRole(id, role) {
       db.prepare('UPDATE users SET role = ? WHERE id = ?').run(role, id);
       return db.prepare(`${USER_SELECT} WHERE u.id = ?`).get(id);
+    },
+
+    // ── 이용규칙 위반 ───────────────────────────────────────
+    violation(id) { return db.prepare(`${VIOLATION_SELECT} WHERE v.id = ?`).get(id); },
+    violations({ userId, status } = {}) {
+      const where = [], params = [];
+      if (userId) { where.push('v.user_id = ?'); params.push(userId); }
+      if (status) { where.push('v.status = ?'); params.push(status); }
+      return db.prepare(`${VIOLATION_SELECT}${where.length ? ' WHERE ' + where.join(' AND ') : ''} ORDER BY v.created_at DESC, v.id DESC`).all(...params);
+    },
+    activeViolation(reservationId, type) {
+      return db.prepare("SELECT id FROM violations WHERE reservation_id = ? AND type = ? AND status = 'ACTIVE'").get(reservationId, type);
+    },
+    insertViolation({ userId, reservationId, type, description = null, recordedBy }) {
+      const result = db.prepare('INSERT INTO violations (user_id, reservation_id, type, description, recorded_by) VALUES (?, ?, ?, ?, ?)')
+        .run(userId, reservationId, type, description, recordedBy);
+      return db.prepare(`${VIOLATION_SELECT} WHERE v.id = ?`).get(Number(result.lastInsertRowid));
+    },
+    voidViolation(id, actorId, reason) {
+      db.prepare(`UPDATE violations SET status = 'VOIDED', voided_by = ?, voided_at = ${NOW}, void_reason = ? WHERE id = ?`).run(actorId, reason, id);
+      return db.prepare(`${VIOLATION_SELECT} WHERE v.id = ?`).get(id);
     },
 
     // ── 이 날의 알림 ────────────────────────────────────────

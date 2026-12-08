@@ -51,6 +51,31 @@ test('U03 담당자 거절 → REJECTED, 로그인 시 거절 사유 안내, 이
   assert.equal((await f.request(`/api/users/${user.id}/approve`, { token: f.tokens.manager, method: 'POST' })).status, 409);
 });
 
+test('U07 거절된 교직원 이메일은 다시 가입할 수 있고, 새 정보로 승인 대기부터 다시 시작', async t => {
+  const f = await fixture(t);
+  const user = await signupStaff(f);
+  await f.request(`/api/users/${user.id}/reject`, { token: f.tokens.manager, method: 'POST', body: { reason: '소속 확인 불가' } });
+  const again = await f.request('/api/auth/signup', { method: 'POST', body: { ...staffSignup, password: 'retry1234', department: '컴퓨터공학부' } });
+  assert.equal(again.status, 201);
+  assert.deepEqual([again.data.id, again.data.status, again.data.department], [user.id, 'PENDING', '컴퓨터공학부']);
+  const row = f.db.prepare('SELECT review_reason, reviewed_by FROM users WHERE id = ?').get(user.id);
+  assert.deepEqual([row.review_reason, row.reviewed_by], [null, null], '이전 심사 기록 초기화');
+  assert.equal((await loginAs(f, 'retry1234')).data.code, 'ACCOUNT_PENDING');
+  await f.request(`/api/users/${user.id}/approve`, { token: f.tokens.manager, method: 'POST' });
+  assert.equal((await loginAs(f, 'retry1234')).status, 200);
+  assert.equal((await loginAs(f)).status, 401, '예전 비밀번호는 무효');
+  assert.equal((await f.request('/api/auth/signup', { method: 'POST', body: staffSignup })).data.code, 'EMAIL_TAKEN', '활성 계정 이메일은 여전히 409');
+});
+
+test('U08 거절된 이메일로 학생 재가입도 가능', async t => {
+  const f = await fixture(t);
+  const user = await signupStaff(f);
+  await f.request(`/api/users/${user.id}/reject`, { token: f.tokens.manager, method: 'POST', body: { reason: '교직원 아님' } });
+  const again = await f.request('/api/auth/signup', { method: 'POST', body: { email: staffSignup.email, name: '최학생', password: 'retry1234' } });
+  assert.deepEqual([again.data.role, again.data.status], ['STUDENT', 'ACTIVE']);
+  assert.equal((await loginAs(f, 'retry1234')).status, 200);
+});
+
 test('U04 권한: 학생·교직원은 회원 승인·신분 변경 403, 중복 승인 409, 담당자 계정은 변경 불가', async t => {
   const f = await fixture(t);
   const user = await signupStaff(f);

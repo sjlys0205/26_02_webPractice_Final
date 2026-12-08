@@ -30,6 +30,13 @@ createApp({
       roomForm: { id: null, name: '', location: '', roomType: 'CLASSROOM', capacity: 30, allowStudent: true, allowStaff: true, sortOrder: 0 },
       allUsers: [],
       pendingUserCount: 0,
+      profileForm: { name: '', department: '' },
+      passwordForm: { currentPassword: '', newPassword: '', confirm: '' },
+      myViolations: null,
+      allViolations: [],
+      violationFilter: 'ACTIVE',
+      violationTarget: null,
+      violationForm: { type: 'POOR_CLEANUP', description: '' },
     };
   },
 
@@ -123,6 +130,8 @@ createApp({
       if (tab === 'manage') this.loadManage();
       if (tab === 'rooms') this.loadManageRooms();
       if (tab === 'users') this.loadUsers();
+      if (tab === 'violations') this.loadViolations();
+      if (tab === 'mypage') this.loadMyPage();
       if (tab === 'apply' && !this.editingId) this.loadRooms();
     },
 
@@ -207,9 +216,22 @@ createApp({
       try { this.mine = await this.api('/api/reservations/mine'); this.histories = {}; }
       catch (error) { this.notify(error.message, 'error'); }
     },
+    /** 승인 대기는 즉시 취소, 승인된 예약은 취소 요청(담당자 처리) */
     async cancel(r) {
-      if (!confirm(`${r.date} ${r.startHour}~${r.endHour}시 ${r.roomName} 예약을 취소할까요?`)) return;
-      await this.run(async () => { await this.api(`/api/reservations/${r.id}/cancel`, { method: 'POST' }); await this.loadMine(); }, '예약을 취소했습니다.');
+      const approved = r.status === 'APPROVED';
+      const sameDay = r.date === kstNow().date;
+      const message = approved
+        ? `${r.date} ${r.startHour}~${r.endHour}시 ${r.roomName} 예약의 취소를 요청할까요? 담당자 확인 후 취소됩니다.`
+          + (sameDay ? '\n※ 이용 당일 취소는 이용규칙 위반(당일 취소)으로 기록될 수 있습니다.' : '')
+        : `${r.date} ${r.startHour}~${r.endHour}시 ${r.roomName} 예약을 취소할까요?`;
+      if (!confirm(message)) return;
+      await this.run(async () => { await this.api(`/api/reservations/${r.id}/cancel`, { method: 'POST' }); await this.loadMine(); },
+        approved ? '취소를 요청했습니다. 담당자 처리 후 결과가 표시됩니다.' : '예약을 취소했습니다.');
+    },
+    /** 이용 시작 시각이 지났는가 (화면 표시용, 서버가 다시 검사) */
+    isStarted(r) {
+      const k = kstNow();
+      return r.date < k.date || (r.date === k.date && r.startHour <= k.hour);
     },
     async toggleHistory(id) {
       if (this.histories[id]) { delete this.histories[id]; return; }
@@ -226,7 +248,10 @@ createApp({
       catch (error) { this.notify(error.message, 'error'); }
     },
     async refreshPendingCount() {
-      try { this.pendingCount = (await this.api('/api/reservations?status=PENDING')).filter(r => r.displayStatus === 'PENDING').length; } catch { /* 무시 */ }
+      try {
+        const [pending, cancels] = await Promise.all([this.api('/api/reservations?status=PENDING'), this.api('/api/reservations?status=CANCEL_REQUESTED')]);
+        this.pendingCount = pending.filter(r => r.displayStatus === 'PENDING').length + cancels.length;
+      } catch { /* 무시 */ }
     },
     async approve(r) {
       const others = this.managed.filter(o => o.id !== r.id && this.conflictIds.has(o.id) && o.roomId === r.roomId && o.date === r.date && o.startHour < r.endHour && r.startHour < o.endHour);
@@ -236,6 +261,77 @@ createApp({
         await this.loadManage();
         if (result.autoRejected.length) this.notify(`승인했습니다. 겹치는 신청 ${result.autoRejected.length}건을 자동 거절했습니다.`, 'ok');
       }, '승인했습니다.');
+    },
+    async approveCancel(r) {
+      let sameDayViolation = false;
+      if (r.sameDayCancel) sameDayViolation = confirm(`${r.userName} 님의 이용 당일 취소 요청입니다.\n'당일 취소' 위반으로 함께 기록할까요?\n(확인: 기록 / 취소: 기록하지 않고 승인 취소만)`);
+      else if (!confirm(`${r.userName} 님의 취소 요청을 승인할까요? 예약이 승인 취소되고 자리가 비워집니다.`)) return;
+      await this.run(async () => {
+        await this.api(`/api/reservations/${r.id}/cancel-approve`, { method: 'POST', body: { sameDayViolation } });
+        await this.loadManage();
+      }, sameDayViolation ? '승인 취소하고 당일 취소 위반을 기록했습니다.' : '승인 취소했습니다.');
+    },
+    async denyCancel(r) {
+      const reason = prompt('취소 요청 반려 사유 (2~200자)');
+      if (reason === null) return;
+      await this.run(async () => {
+        await this.api(`/api/reservations/${r.id}/cancel-deny`, { method: 'POST', body: { reason } });
+        await this.loadManage();
+      }, '취소 요청을 반려했습니다. 예약은 승인 상태로 유지됩니다.');
+    },
+    async noShow(r) {
+      const description = prompt(`${r.userName} 님 예약을 No-Show 처리합니다. 노쇼 위반이 함께 기록됩니다.\n확인 내용(선택):`, '');
+      if (description === null) return;
+      await this.run(async () => {
+        await this.api(`/api/reservations/${r.id}/no-show`, { method: 'POST', body: description.trim() ? { description: description.trim() } : {} });
+        await this.loadManage();
+      }, 'No-Show 처리하고 노쇼 위반을 기록했습니다.');
+    },
+    openViolation(r) {
+      this.violationTarget = r;
+      this.violationForm = { type: r.status === 'NO_SHOW' ? 'NO_SHOW' : r.sameDayCancel ? 'SAME_DAY_CANCEL' : 'POOR_CLEANUP', description: '' };
+    },
+    async submitViolation() {
+      const { type, description } = this.violationForm;
+      const body = description.trim() ? { type, description: description.trim() } : { type };
+      await this.run(async () => {
+        await this.api(`/api/reservations/${this.violationTarget.id}/violations`, { method: 'POST', body });
+        this.violationTarget = null;
+      }, '위반을 기록했습니다.');
+    },
+    async loadViolations() {
+      const query = this.violationFilter ? `?status=${this.violationFilter}` : '';
+      try { this.allViolations = await this.api(`/api/manage/violations${query}`); } catch (error) { this.notify(error.message, 'error'); }
+    },
+    async voidViolation(v) {
+      const reason = prompt(`${v.userName} 님의 '${this.policies.violationTypes[v.type]}' 위반을 철회합니다. 사유 (2~200자)`);
+      if (reason === null) return;
+      await this.run(async () => {
+        await this.api(`/api/violations/${v.id}/void`, { method: 'POST', body: { reason } });
+        await this.loadViolations();
+      }, '위반 기록을 철회했습니다.');
+    },
+
+    // ── 마이페이지 ──
+    async loadMyPage() {
+      this.profileForm = { name: this.user.name, department: this.user.department || '' };
+      this.passwordForm = { currentPassword: '', newPassword: '', confirm: '' };
+      this.myViolations = null;
+      if (this.canReserve) {
+        try { this.myViolations = await this.api('/api/me/violations'); } catch (error) { this.notify(error.message, 'error'); }
+      }
+    },
+    async saveProfile() {
+      await this.run(async () => {
+        this.user = await this.api('/api/me', { method: 'PATCH', body: { name: this.profileForm.name, department: this.profileForm.department } });
+      }, '계정 정보를 저장했습니다.');
+    },
+    async savePassword() {
+      if (this.passwordForm.newPassword !== this.passwordForm.confirm) { this.notify('새 비밀번호 확인이 일치하지 않습니다.', 'error'); return; }
+      await this.run(async () => {
+        await this.api('/api/me/password', { method: 'POST', body: { currentPassword: this.passwordForm.currentPassword, newPassword: this.passwordForm.newPassword } });
+        this.passwordForm = { currentPassword: '', newPassword: '', confirm: '' };
+      }, '비밀번호를 변경했습니다.');
     },
     async reject(r) {
       const reason = prompt('거절 사유를 입력하세요 (2~200자)');
@@ -315,6 +411,11 @@ createApp({
   },
 }).mount('#app');
 
+/** 브라우저 시각 → KST 날짜·시 (서버와 같은 계산) */
+function kstNow() {
+  const k = new Date(Date.now() + 9 * 3600 * 1000);
+  return { date: k.toISOString().slice(0, 10), hour: k.getUTCHours() };
+}
 function range(from, to) { const list = []; for (let i = from; i < to; i++) list.push(i); return list; }
 function addDays(date, days) {
   const d = new Date(`${date}T00:00:00Z`);
