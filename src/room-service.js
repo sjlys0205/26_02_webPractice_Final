@@ -2,12 +2,12 @@
 // 강의실 속성: 강의실 명, 위치, 구분(강의실·세미나실·회의실·스터디룸), 수용 인원, 대여 가능 대상(학생·교직원)
 import { bad, conflict, forbidden, invalidState, missing } from './errors.js';
 import { inTransaction } from './transaction.js';
-import { ROOM_TYPES, periods } from './rules.js';
+import { ROOM_TYPES, periods, isOperator } from './rules.js';
 import { kstParts, weekday } from './time.js';
 
 export function createRoomService(repo, now = () => new Date()) {
   const tx = work => inTransaction(repo.db, work);
-  const requireManager = actor => { if (actor.role !== 'MANAGER') throw forbidden(); };
+  const requireManager = actor => { if (!isOperator(actor)) throw forbidden(); };
   const nameTaken = () => conflict('ROOM_NAME_TAKEN', '같은 이름의 강의실이 이미 있습니다.');
   const needOneTarget = room => {
     if (!room.allowStudent && !room.allowStaff) throw bad('대여 가능 대상을 하나 이상 선택하세요.');

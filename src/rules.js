@@ -10,8 +10,12 @@ export const POLICY = Object.freeze({
   studentMaxHoursPerDay: 3, // 학생: 같은 날 대기+승인 예약 합계
 });
 
-export const ROLES = Object.freeze({ STUDENT: '학생', STAFF: '교직원', MANAGER: '담당자' });
+export const ROLES = Object.freeze({ STUDENT: '학생', STAFF: '교직원', MANAGER: '담당자', ADMIN: '관리자' });
 export const RESERVER_ROLES = ['STUDENT', 'STAFF'];
+// 운영 업무(예약 승인·수정, 강의실, 위반, 가입 승인)는 담당자와 관리자가 함께 수행합니다.
+// 관리자는 여기에 더해 회원 정보 수정과 담당자 계정 생성을 할 수 있습니다.
+export const OPERATOR_ROLES = ['MANAGER', 'ADMIN'];
+export const isOperator = user => OPERATOR_ROLES.includes(user?.role);
 
 export const CATEGORIES = Object.freeze({
   CLASS: '수업',
@@ -79,7 +83,8 @@ export function sanctionStep(track, count) {
 }
 
 // 학번(학생) 9자리, 사번(교직원·담당자) 5자리
-export const MEMBER_NO = Object.freeze({ STUDENT: { label: '학번', pattern: /^\d{9}$/, digits: 9 }, STAFF: { label: '사번', pattern: /^\d{5}$/, digits: 5 }, MANAGER: { label: '사번', pattern: /^\d{5}$/, digits: 5 } });
+const STAFF_NO = { label: '사번', pattern: /^\d{5}$/, digits: 5 };
+export const MEMBER_NO = Object.freeze({ STUDENT: { label: '학번', pattern: /^\d{9}$/, digits: 9 }, STAFF: STAFF_NO, MANAGER: STAFF_NO, ADMIN: STAFF_NO });
 
 // 함께 이용할 사람을 등록해야 하는 강의실 구분과 최소 등록 비율(신청자 포함)
 export const MEMBER_ROOM_TYPES = ['SEMINAR', 'STUDY'];

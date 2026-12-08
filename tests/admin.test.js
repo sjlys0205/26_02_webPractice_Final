@@ -1,0 +1,114 @@
+// 관리자(ADMIN)와 담당자(MANAGER) 분리, 담당자·관리자의 예약 직접 수정
+//   관리자: 담당자 업무 전체 + 회원 정보 수정 + 담당자 계정 생성
+//   담당자·관리자: 예약 내역 수정(변경 사유 필수)
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { fixture, TOMORROW } from './helpers.js';
+
+const newManager = { email: 'facility2@campus.ac.kr', name: '박담당', memberNo: '90002', department: '시설관리팀', password: 'start1234' };
+const createManager = (f, body, who = 'admin') => f.request('/api/admin/managers', { token: f.tokens[who], method: 'POST', body });
+const editUser = (f, id, body, who = 'admin') => f.request(`/api/admin/users/${id}`, { token: f.tokens[who], method: 'PATCH', body });
+const manageEdit = (f, id, body, who = 'manager') => f.request(`/api/manage/reservations/${id}`, { token: f.tokens[who], method: 'PATCH', body });
+
+test('AD01 관리자만 담당자 계정 생성: 유효하지 않은 이메일 400, 이메일·사번 중복 409, 생성된 담당자는 바로 로그인·업무 가능', async t => {
+  const f = await fixture(t);
+  assert.equal((await createManager(f, newManager, 'manager')).status, 403, '담당자는 담당자 계정을 만들 수 없음');
+  assert.equal((await createManager(f, newManager, 'student1')).status, 403);
+  for (const email of ['no-at-sign', 'a@b', 'a..b@campus.ac.kr', '.a@campus.ac.kr', 'a@-campus.ac.kr', 'a@campus..kr', 'a b@campus.ac.kr', 'a@campus.k1']) {
+    assert.equal((await createManager(f, { ...newManager, email })).status, 400, email);
+  }
+  assert.equal((await createManager(f, { ...newManager, memberNo: '202600099' })).status, 400, '담당자는 사번 5자리');
+  assert.equal((await createManager(f, { ...newManager, password: 'short' })).status, 400);
+  assert.equal((await createManager(f, { ...newManager, email: 'Student1@Campus.test' })).data.code, 'EMAIL_TAKEN', '대소문자 무관 중복');
+  assert.equal((await createManager(f, { ...newManager, memberNo: '90001' })).data.code, 'MEMBER_NO_TAKEN');
+
+  const created = await createManager(f, { ...newManager, email: 'Facility2@Campus.AC.KR' });
+  assert.equal(created.status, 201);
+  assert.deepEqual([created.data.email, created.data.role, created.data.status], ['facility2@campus.ac.kr', 'MANAGER', 'ACTIVE']);
+  const login = await f.request('/api/auth/login', { method: 'POST', body: { email: newManager.email, password: newManager.password } });
+  assert.equal(login.status, 200);
+  const r = await f.apply('student1');
+  assert.equal((await f.request(`/api/reservations/${r.data.id}/approve`, { token: login.data.accessToken, method: 'POST' })).status, 200, '새 담당자가 승인');
+});
+
+test('AD02 관리자만 회원 정보(이메일·이름·학번/사번·소속) 수정, 형식은 대상 신분 기준, 중복 409', async t => {
+  const f = await fixture(t); // 3 = 이학생(student1), 2 = 김교수(staff)
+  assert.equal((await editUser(f, 3, { name: '이학생A' }, 'manager')).status, 403, '담당자는 회원 정보 수정 불가');
+  assert.equal((await editUser(f, 3, { name: '이학생A' }, 'student1')).status, 403);
+  assert.equal((await editUser(f, 3, { memberNo: '12345' })).status, 400, '학생은 학번 9자리');
+  assert.equal((await editUser(f, 2, { memberNo: '202600099' })).status, 400, '교직원은 사번 5자리');
+  assert.equal((await editUser(f, 3, { email: 'bad@email' })).status, 400);
+  assert.equal((await editUser(f, 3, { email: 'student2@campus.test' })).data.code, 'EMAIL_TAKEN');
+  assert.equal((await editUser(f, 3, { memberNo: '202600002' })).data.code, 'MEMBER_NO_TAKEN');
+  assert.equal((await editUser(f, 2, { department: '' })).status, 400, '교직원 소속 필수');
+  assert.equal((await editUser(f, 3, { role: 'STAFF' })).status, 400, '신분은 신분 변경 기능으로만');
+
+  const edited = await editUser(f, 3, { email: 'lee@campus.ac.kr', name: '이학생A', memberNo: '202600011', department: '컴퓨터공학과' });
+  assert.equal(edited.status, 200);
+  assert.deepEqual([edited.data.email, edited.data.name, edited.data.memberNo, edited.data.department],
+    ['lee@campus.ac.kr', '이학생A', '202600011', '컴퓨터공학과']);
+  const me = await f.request('/api/me', { token: f.tokens.student1 });
+  assert.equal(me.data.name, '이학생A', '본인 화면에도 바로 반영');
+  assert.equal((await f.request('/api/auth/login', { method: 'POST', body: { email: 'lee@campus.ac.kr', password: 'Test1234!' } })).status, 200);
+  assert.equal((await editUser(f, 3, { memberNo: '202600011' })).status, 200, '자기 자신의 번호는 중복이 아님');
+});
+
+test('AD03 관리자는 담당자 업무 전체 가능, 담당자·관리자 계정은 승인·신분 변경 대상 아님', async t => {
+  const f = await fixture(t);
+  const r = await f.apply('student1');
+  assert.equal((await f.act('admin', r.data.id, 'approve')).status, 200);
+  assert.equal((await f.request('/api/manage/rooms', { token: f.tokens.admin })).status, 200);
+  assert.equal((await f.request('/api/manage/users', { token: f.tokens.admin })).status, 200);
+  assert.equal((await f.request('/api/users/1/role', { token: f.tokens.admin, method: 'PATCH', body: { role: 'STAFF', memberNo: '20003' } })).status, 403);
+  const signup = await f.request('/api/auth/signup', { method: 'POST', body: { email: 'x@campus.test', name: 'x', memberNo: '202699999', password: 'abcd1234', role: 'MANAGER' } });
+  assert.equal(signup.status, 400, '가입으로 담당자 신분 선택 불가');
+});
+
+test('E01 예약 수정(담당자·관리자): 사유 필수, 신청자 기준 규칙 재검사, MANAGE_UPDATE 이력, 이용자는 403', async t => {
+  const f = await fixture(t);
+  const r = (await f.apply('student1')).data; // 내일 303호 10~12
+  assert.equal((await manageEdit(f, r.id, { startHour: 13, endHour: 15 }, 'student1')).status, 403);
+  assert.equal((await manageEdit(f, r.id, { startHour: 13, endHour: 15 })).status, 400, '변경 사유 필수');
+  assert.equal((await manageEdit(f, r.id, { roomId: 10, reason: '교수회의실로 변경' })).data.code, 'ROOM_ROLE_RESTRICTED', '신청자(학생) 기준 대여 대상');
+  assert.equal((await manageEdit(f, r.id, { startHour: 9, endHour: 13, reason: '시간 연장' })).data.code, 'HOURS_LIMIT_EXCEEDED', '학생 시간 한도');
+
+  const moved = await manageEdit(f, r.id, { roomId: 4, startHour: 13, endHour: 15, title: '캡스톤 회의(변경)', reason: '303호 공사' });
+  assert.equal(moved.status, 200, JSON.stringify(moved.data));
+  assert.deepEqual([moved.data.reservation.roomId, moved.data.reservation.startHour, moved.data.reservation.status], [4, 13, 'PENDING']);
+  const history = (await f.request(`/api/reservations/${r.id}/history`, { token: f.tokens.student1 })).data.at(-1);
+  assert.deepEqual([history.action, history.reason, history.actorRole], ['MANAGE_UPDATE', '303호 공사', 'MANAGER']);
+  assert.equal((await manageEdit(f, r.id, { headcount: 10, reason: '인원 조정' }, 'admin')).status, 200, '관리자도 수정 가능');
+});
+
+test('E02 승인된 예약 이동: 승인 예약과 겹치면 409, 옮긴 자리의 대기 신청은 자동 거절, 시작된 예약·종료 상태는 수정 불가', async t => {
+  const f = await fixture(t);
+  const a = (await f.apply('student1')).data;            // 303호 10~12
+  await f.act('manager', a.id, 'approve');
+  const b = (await f.apply('staff', { roomId: 4 })).data;   // 306호 10~12
+  await f.act('manager', b.id, 'approve');
+  const waiting = (await f.apply('student2', { roomId: 5, startHour: 10, endHour: 11 })).data; // 409호 10~11 대기
+
+  const clash = await manageEdit(f, a.id, { roomId: 4, reason: '강의실 변경' });
+  assert.equal(clash.data.code, 'SLOT_TAKEN');
+  const moved = await manageEdit(f, a.id, { roomId: 5, reason: '303호 공사' });
+  assert.equal(moved.status, 200);
+  assert.equal(moved.data.reservation.status, 'APPROVED', '승인 상태 유지');
+  assert.deepEqual(moved.data.autoRejected.map(r => r.id), [waiting.id]);
+  assert.equal(f.row(waiting.id).status, 'REJECTED');
+
+  const rejected = (await f.apply('student2', { date: '2026-12-12' })).data;
+  await f.act('manager', rejected.id, 'reject', { reason: '불가' });
+  assert.equal((await manageEdit(f, rejected.id, { startHour: 13, endHour: 14, reason: '재조정' })).status, 409, '거절된 예약은 수정 불가');
+  f.setNow(`${TOMORROW}T10:10:00+09:00`);
+  assert.equal((await manageEdit(f, a.id, { startHour: 13, endHour: 15, reason: '늦은 변경' })).data.code, 'TOO_LATE');
+});
+
+test('E03 DB 트리거: 승인된 예약을 SQL로 직접 옮겨도 다른 승인 예약과 겹치면 거부', async t => {
+  const f = await fixture(t);
+  const a = (await f.apply('student1')).data;
+  const b = (await f.apply('staff', { roomId: 4 })).data;
+  await f.act('manager', a.id, 'approve');
+  await f.act('manager', b.id, 'approve');
+  assert.throws(() => f.db.prepare('UPDATE reservations SET room_id = 4 WHERE id = ?').run(a.id), /DOUBLE_APPROVAL/);
+  assert.equal(f.row(a.id).room_id, 3);
+});

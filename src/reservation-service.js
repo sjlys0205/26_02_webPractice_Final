@@ -2,7 +2,7 @@
 // 상태 변경과 이력 저장을 하나의 트랜잭션으로 묶습니다.
 import { AppError, conflict, forbidden, invalidState, missing } from './errors.js';
 import { inTransaction } from './transaction.js';
-import { MEMBER_ROOM_TYPES, NIGHT_PLEDGE, OCCUPYING, POLICY, RESERVER_ROLES, ROOM_TYPES, SLOT_TAKEN_MESSAGE, displayStatus, minMembers } from './rules.js';
+import { MEMBER_ROOM_TYPES, NIGHT_PLEDGE, OCCUPYING, POLICY, RESERVER_ROLES, ROOM_TYPES, SLOT_TAKEN_MESSAGE, displayStatus, minMembers, isOperator } from './rules.js';
 import { addDays, hasStarted, kstParts } from './time.js';
 import { cancelledOnSameDay, recordViolation } from './violation-service.js';
 import { assertCanReserve } from './sanction-service.js';
@@ -95,13 +95,30 @@ export function createReservationService(repo, now = () => new Date()) {
     return [...ids];
   }
 
+  /** 기존 예약 값 + 바꿀 값. 이용자 목록을 따로 보내지 않았으면 기존 목록 유지(세미나실·스터디룸을 유지하는 경우에만) */
+  function mergePatch(current, patch) {
+    const merged = {
+      roomId: current.roomId, date: current.date, startHour: current.startHour, endHour: current.endHour,
+      title: current.title, category: current.category, headcount: current.headcount,
+      nightPledge: current.nightPledgeVersion !== null,
+      ...patch,
+    };
+    if (patch.companions === undefined) {
+      const room = repo.room(merged.roomId);
+      if (room && MEMBER_ROOM_TYPES.includes(room.roomType)) {
+        merged.companions = repo.members(current.id).map(({ name, memberNo }) => ({ name, memberNo }));
+      }
+    }
+    return merged;
+  }
+
   const pledgeFields = input => input.endHour > POLICY.dayEndHour
     ? { nightPledgeVersion: NIGHT_PLEDGE.version, nightPledgeAt: now().toISOString() }
     : { nightPledgeVersion: null, nightPledgeAt: null };
 
   /** 승인·거절 공통: 담당자 → 존재 → PENDING → 시작 전 */
   function pendingForManager(actor, id) {
-    if (actor.role !== 'MANAGER') throw forbidden();
+    if (!isOperator(actor)) throw forbidden();
     const reservation = repo.reservation(id);
     if (!reservation) throw missing('예약');
     if (reservation.status !== 'PENDING') throw invalidState(`'${reservation.status}' 상태의 예약은 처리할 수 없습니다. 승인 대기 상태만 승인·거절할 수 있습니다.`);
@@ -111,7 +128,7 @@ export function createReservationService(repo, now = () => new Date()) {
 
   /** 담당자 처리 공통: 담당자 → 존재 → 기대 상태 */
   function forManager(actor, id, expected, message) {
-    if (actor.role !== 'MANAGER') throw forbidden();
+    if (!isOperator(actor)) throw forbidden();
     const reservation = repo.reservation(id);
     if (!reservation) throw missing('예약');
     if (reservation.status !== expected) throw invalidState(message);
@@ -144,25 +161,50 @@ export function createReservationService(repo, now = () => new Date()) {
         if (hasStarted(current.date, current.startHour, now())) throw tooLate();
         assertCanReserve(repo, now, actor.id);
         // 수정 시점의 신분 기준으로 다시 검사합니다(신분 변경 이후 수정하는 경우 포함).
-        const merged = {
-          roomId: current.roomId, date: current.date, startHour: current.startHour, endHour: current.endHour,
-          title: current.title, category: current.category, headcount: current.headcount,
-          nightPledge: current.nightPledgeVersion !== null,
-          ...patch,
-        };
-        // 이용자 목록을 따로 보내지 않았으면 기존 목록을 유지(세미나실·스터디룸을 유지하는 경우에만)
-        if (patch.companions === undefined) {
-          const room = repo.room(merged.roomId);
-          if (room && MEMBER_ROOM_TYPES.includes(room.roomType)) {
-            merged.companions = repo.members(current.id).map(({ name, memberNo }) => ({ name, memberNo }));
-          }
-        }
+        const merged = mergePatch(current, patch);
         const members = checkReservationRules(actor, merged, current.id);
         const updated = repo.updateReservation(current.id, { ...merged, ...pledgeFields(merged) });
         repo.setMembers(current.id, members ?? []);
         repo.addHistory({ reservationId: current.id, actorId: actor.id, action: 'UPDATE', fromStatus: 'PENDING', toStatus: 'PENDING' });
         return updated;
       }));
+    },
+
+    /**
+     * 담당자·관리자 수정: 담당자 → 승인 대기·승인·취소 요청 → 시작 전 → 변경 사유 필수
+     *   → 신청자 기준으로 규칙 재검사(대여 대상·학생 시간 한도·본인 중복·이용자 등록·승인 예약과 겹침)
+     *   → 저장 + MANAGE_UPDATE 이력(사유) → 승인된 예약을 옮긴 자리와 겹치는 대기 신청은 자동 거절
+     * 강의실 사정(공사·행사) 등으로 담당자가 직접 일정을 조정하는 경우입니다.
+     */
+    manageUpdate(actor, id, patch, reason) {
+      if (!isOperator(actor)) throw forbidden();
+      return tx(() => {
+        const current = repo.reservation(id);
+        if (!current) throw missing('예약');
+        if (!['PENDING', 'APPROVED', 'CANCEL_REQUESTED'].includes(current.status)) {
+          throw invalidState('승인 대기·승인·취소 요청 상태의 예약만 수정할 수 있습니다.');
+        }
+        if (hasStarted(current.date, current.startHour, now())) throw tooLate();
+        const owner = repo.user(current.userId);
+        const merged = mergePatch(current, patch);
+        const members = checkReservationRules(owner, merged, current.id);
+        const keepPledge = current.nightPledgeVersion && merged.endHour > POLICY.dayEndHour;
+        const pledge = keepPledge ? { nightPledgeVersion: current.nightPledgeVersion, nightPledgeAt: current.nightPledgeAt } : pledgeFields(merged);
+        const updated = repo.updateReservation(current.id, { ...merged, ...pledge });
+        repo.setMembers(current.id, members ?? []);
+        const historyId = repo.addHistory({
+          reservationId: current.id, actorId: actor.id, action: 'MANAGE_UPDATE', fromStatus: current.status, toStatus: current.status, reason,
+        });
+        const autoRejected = [];
+        if (OCCUPYING.includes(current.status)) {
+          for (const other of repo.roomOverlaps(updated.roomId, updated.date, updated.startHour, updated.endHour, ['PENDING'], current.id)) {
+            autoRejected.push(view(repo.setStatus(other.id, 'REJECTED', SLOT_TAKEN_MESSAGE)));
+            repo.addHistory({ reservationId: other.id, actorId: actor.id, action: 'AUTO_REJECT', fromStatus: 'PENDING', toStatus: 'REJECTED',
+              reason: SLOT_TAKEN_MESSAGE, causeHistoryId: historyId });
+          }
+        }
+        return { reservation: view(updated), autoRejected };
+      });
     },
 
     /**
@@ -273,7 +315,7 @@ export function createReservationService(repo, now = () => new Date()) {
     readable(actor, id) {
       const reservation = repo.reservation(id);
       if (!reservation) throw missing('예약');
-      if (reservation.userId !== actor.id && actor.role !== 'MANAGER') throw forbidden();
+      if (reservation.userId !== actor.id && !isOperator(actor)) throw forbidden();
       return view(reservation);
     },
   };

@@ -20,6 +20,10 @@ createApp({
       authForm: { email: '', name: '', memberNo: '', password: '', role: 'STUDENT', department: '' },
       form: this.blankForm(),
       editingId: null,
+      manageEdit: null,          // 담당자·관리자가 예약 관리에서 수정 중인 예약의 신청자 { name, role }
+      manageReason: '',
+      editUserForm: null,        // 관리자: 회원 정보 수정 창
+      managerForm: { email: '', name: '', memberNo: '', department: '', password: '' },
       showPledge: false,
       mine: [],
       histories: {},
@@ -42,14 +46,18 @@ createApp({
   },
 
   computed: {
-    isManager() { return this.user?.role === 'MANAGER'; },
+    // 담당자·관리자 공통 운영 화면 / 관리자 전용 기능
+    isManager() { return ['MANAGER', 'ADMIN'].includes(this.user?.role); },
+    isAdmin() { return this.user?.role === 'ADMIN'; },
+    /** 신청 폼의 규칙 안내·강의실 목록 기준 신분: 담당자 수정 중이면 신청자 신분 */
+    formRole() { return this.manageEdit ? this.manageEdit.role : this.user?.role; },
     canReserve() { return ['STUDENT', 'STAFF'].includes(this.user?.role); },
     gridStyle() {
       const n = this.dash ? this.dash.rooms.length : 0;
       return { gridTemplateColumns: `96px repeat(${n}, minmax(120px, 1fr))`, gridTemplateRows: `40px 34px repeat(${this.dash?.periods.length || 0}, 64px)` };
     },
     /** 내 신분으로 예약할 수 있는 강의실만 (서버도 같은 규칙을 다시 검사) */
-    reservableRooms() { return this.rooms.filter(r => this.allowedFor(r)); },
+    reservableRooms() { return this.rooms.filter(r => this.allowedFor(r, this.formRole)); },
     pendingUsers() { return this.allUsers.filter(u => u.status === 'PENDING'); },
     selectedRoom() { return this.rooms.find(r => r.id === this.form.roomId); },
     /** 세미나실·스터디룸은 함께 이용하는 사람을 등록 (신청자 포함 수용 인원의 1/2 이상) */
@@ -58,7 +66,7 @@ createApp({
     startHours() { return range(this.policies.openHour, this.policies.nightEndHour); },
     endHours() { return range(this.form.startHour + 1, this.policies.nightEndHour + 1); },
     needsPledge() { return this.form.endHour > this.policies.dayEndHour; },
-    overStudentLimit() { return this.user?.role === 'STUDENT' && this.form.endHour - this.form.startHour > this.policies.studentMaxHoursPerDay; },
+    overStudentLimit() { return this.formRole === 'STUDENT' && this.form.endHour - this.form.startHour > this.policies.studentMaxHoursPerDay; },
     maxDate() { return this.policies.today ? addDays(this.policies.today, this.policies.maxDaysAhead) : ''; },
     /** 담당자 목록에서 같은 강의실·날짜에 시간이 겹치는 대기 신청 표시 */
     conflictIds() {
@@ -91,9 +99,9 @@ createApp({
     blankForm() {
       return { roomId: '', date: this.policies?.today || '', startHour: 10, endHour: 11, title: '', category: 'STUDY', headcount: 1, nightPledge: false, companions: [] };
     },
-    allowedFor(room) {
-      if (this.user?.role === 'STUDENT') return room.allowStudent;
-      if (this.user?.role === 'STAFF') return room.allowStaff;
+    allowedFor(room, role = this.user?.role) {
+      if (role === 'STUDENT') return room.allowStudent;
+      if (role === 'STAFF') return room.allowStaff;
       return false;
     },
     targetLabel(room) { return [room.allowStudent && '학생', room.allowStaff && '교직원'].filter(Boolean).join('·'); },
@@ -106,7 +114,32 @@ createApp({
       this.mySanction = null;
       if (this.canReserve) { try { this.mySanction = (await this.api('/api/me/violations')).sanction; } catch { /* 안내용이므로 무시 */ } }
     },
-    roleLabel(role) { return { STUDENT: '학생', STAFF: '교직원', MANAGER: '담당자' }[role] || role; },
+    roleLabel(role) { return { STUDENT: '학생', STAFF: '교직원', MANAGER: '담당자', ADMIN: '관리자' }[role] || role; },
+    actionLabel(action) {
+      return { APPLY: '신청', UPDATE: '수정', CANCEL: '취소', APPROVE: '승인', REJECT: '거절', AUTO_REJECT: '자동 거절', ROOM_CLOSED: '강의실 운영 중지',
+        CANCEL_REQUEST: '취소 요청', CANCEL_APPROVE: '승인 취소', CANCEL_DENY: '취소 요청 반려', NO_SHOW: 'No-Show', SANCTION: '제재로 취소',
+        MANAGE_UPDATE: '담당자 수정' }[action] || action;
+    },
+    // ── 관리자: 담당자 계정 생성, 회원 정보 수정 ──
+    async createManager() {
+      await this.run(async () => {
+        const body = { ...this.managerForm };
+        if (!body.department) delete body.department;
+        await this.api('/api/admin/managers', { method: 'POST', body });
+        this.managerForm = { email: '', name: '', memberNo: '', department: '', password: '' };
+        await this.loadUsers();
+      }, '담당자 계정을 만들었습니다. 초기 비밀번호를 담당자에게 따로 전달하고, 로그인 후 마이페이지에서 바꾸도록 안내하세요.');
+    },
+    openEditUser(u) { this.editUserForm = { id: u.id, role: u.role, email: u.email, name: u.name, memberNo: u.memberNo, department: u.department || '' }; },
+    async saveUserInfo() {
+      const { id, role, ...body } = this.editUserForm;
+      await this.run(async () => {
+        await this.api(`/api/admin/users/${id}`, { method: 'PATCH', body });
+        this.editUserForm = null;
+        await this.loadUsers();
+        if (id === this.user.id) this.user = await this.api('/api/me');
+      }, '회원 정보를 수정했습니다.');
+    },
     periodLabel(hour) { return this.policies.periods?.find(p => p.hour === hour)?.label || ''; },
     notify(text, kind = 'info') {
       this.flash = { text, kind }; clearTimeout(this.flashTimer);
@@ -153,6 +186,7 @@ createApp({
     },
 
     go(tab) {
+      if (tab !== 'apply' && this.manageEdit) this.resetForm(); // 담당자 수정 화면을 벗어나면 수정 취소
       this.tab = tab;
       if (tab === 'dashboard') this.loadDashboard();
       if (tab === 'mine') this.loadMine();
@@ -222,12 +256,13 @@ createApp({
 
     // ── 신청·수정 ──
     async loadRooms() { this.rooms = await this.api('/api/rooms'); },
-    resetForm() { this.form = this.blankForm(); this.editingId = null; },
+    resetForm() { this.form = this.blankForm(); this.editingId = null; this.manageEdit = null; this.manageReason = ''; },
     async submitReservation() {
       if (this.needsPledge && !this.form.nightPledge) { this.showPledge = true; return; }
       const { companions, ...rest } = this.form;
       const body = { ...rest, title: this.form.title.trim() };
       if (this.needsMembers) { body.companions = companions; body.headcount = companions.length + 1; }
+      if (this.manageEdit) return this.submitManageEdit(body);
       await this.run(async () => {
         if (this.editingId) await this.api(`/api/reservations/${this.editingId}`, { method: 'PATCH', body });
         else await this.api('/api/reservations', { method: 'POST', body });
@@ -236,6 +271,22 @@ createApp({
         this.dashDate = date;
         this.go('mine');
       }, this.editingId ? '예약을 수정했습니다.' : '예약을 신청했습니다. 담당자 승인 후 대시보드에 표시됩니다.');
+    },
+    cancelEdit() { const back = this.manageEdit ? 'manage' : 'mine'; this.resetForm(); this.go(back); },
+    /** 담당자·관리자: 예약 관리 목록에서 [수정] → 신청 폼을 신청자 기준으로 열기 */
+    async startManageEdit(r) {
+      await this.loadRooms();
+      this.startEdit(r);
+      this.manageEdit = { name: r.userName, role: r.userRole };
+    },
+    async submitManageEdit(body) {
+      await this.run(async () => {
+        const result = await this.api(`/api/manage/reservations/${this.editingId}`, { method: 'PATCH', body: { ...body, reason: this.manageReason.trim() } });
+        this.resetForm();
+        this.go('manage');
+        return result;
+      }, result => '예약을 수정했습니다. 변경 사유는 신청자의 변경 이력에 표시됩니다.'
+        + (result.autoRejected.length ? ` 옮긴 시간과 겹치는 대기 신청 ${result.autoRejected.length}건은 자동 거절되었습니다.` : ''));
     },
     startEdit(r) {
       this.editingId = r.id;

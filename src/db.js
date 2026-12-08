@@ -9,7 +9,7 @@ import { hashPassword } from './password.js';
 export const defaultDbPath = fileURLToPath(new URL('../data/app.sqlite', import.meta.url));
 export const DEV_SEED_PASSWORD = 'Campus123!';
 // 스키마가 바뀌면 올립니다. 예전 DB 파일이면 초기화를 안내합니다.
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 const NOW = "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))";
 
@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS users (
   email         TEXT NOT NULL UNIQUE,
   name          TEXT NOT NULL,                          -- 가입 시 입력, 이후 본인 수정 불가
   member_no     TEXT NOT NULL,                          -- 학번(학생 9자리)·사번(교직원·담당자 5자리), 수정 불가
-  role          TEXT NOT NULL CHECK (role IN ('STUDENT','STAFF','MANAGER')),
+  role          TEXT NOT NULL CHECK (role IN ('STUDENT','STAFF','MANAGER','ADMIN')),
   department    TEXT,                                   -- 소속(교직원 가입 심사용)
   status        TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('PENDING','ACTIVE','REJECTED')),
   reviewed_by   INTEGER REFERENCES users(id),
@@ -86,7 +86,7 @@ CREATE TABLE IF NOT EXISTS reservation_history (
   reservation_id   INTEGER NOT NULL REFERENCES reservations(id),
   actor_id         INTEGER NOT NULL REFERENCES users(id),
   action           TEXT NOT NULL CHECK (action IN ('APPLY','UPDATE','CANCEL','APPROVE','REJECT','AUTO_REJECT','ROOM_CLOSED',
-                                                    'CANCEL_REQUEST','CANCEL_APPROVE','CANCEL_DENY','NO_SHOW','SANCTION')),
+                                                    'CANCEL_REQUEST','CANCEL_APPROVE','CANCEL_DENY','NO_SHOW','SANCTION','MANAGE_UPDATE')),
   from_status      TEXT,
   to_status        TEXT NOT NULL,
   reason           TEXT,
@@ -152,6 +152,19 @@ BEGIN
       AND r.start_hour < NEW.end_hour AND NEW.start_hour < r.end_hour
   );
 END;
+
+-- 담당자가 승인된 예약의 강의실·날짜·시간을 옮길 때도 같은 자리를 이중으로 점유하지 못하게 막습니다.
+CREATE TRIGGER IF NOT EXISTS trg_no_double_occupy_on_move
+BEFORE UPDATE OF room_id, date, start_hour, end_hour ON reservations
+WHEN NEW.status IN ('APPROVED','CANCEL_REQUESTED','NO_SHOW')
+BEGIN
+  SELECT RAISE(ABORT, 'DOUBLE_APPROVAL')
+  WHERE EXISTS (
+    SELECT 1 FROM reservations r
+    WHERE r.room_id = NEW.room_id AND r.date = NEW.date AND r.status IN ('APPROVED','CANCEL_REQUESTED','NO_SHOW') AND r.id <> NEW.id
+      AND r.start_hour < NEW.end_hour AND NEW.start_hour < r.end_hour
+  );
+END;
 `;
 
 // [이메일, 이름, 학번·사번, 신분, 소속]
@@ -166,6 +179,8 @@ const SEED_USERS = [
   ['student5@campus.test', '강학생', '202600005', 'STUDENT', null],
   ['student6@campus.test', '조학생', '202600006', 'STUDENT', null],
   ['student7@campus.test', '윤학생', '202600007', 'STUDENT', null],
+  // 관리자: 담당자 업무 전체 + 회원 정보 수정 + 담당자 계정 생성
+  ['admin@campus.test', '시스템 관리자', '90000', 'ADMIN', '시설관리팀'],
 ];
 
 // [강의실 명, 위치, 구분, 수용 인원, 학생 가능, 교직원 가능, 정렬 순서]

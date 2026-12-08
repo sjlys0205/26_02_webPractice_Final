@@ -3,7 +3,7 @@
 import jwt from 'jsonwebtoken';
 import { AppError, conflict, forbidden, unauthorized } from './errors.js';
 import { hashPassword, verifyPassword } from './password.js';
-import { memberNo as memberNoInput, onlyKeys, text } from './validate.js';
+import { email as emailInput, memberNo as memberNoInput, onlyKeys, text } from './validate.js';
 import { bad } from './errors.js';
 import { inTransaction } from './transaction.js';
 
@@ -24,8 +24,7 @@ export function createAuth(db, secret) {
 
   function parseCredentials(body, withName) {
     onlyKeys(body, withName ? ['email', 'name', 'memberNo', 'password', 'role', 'department'] : ['email', 'password'], withName ? ['email', 'name', 'memberNo', 'password'] : ['email', 'password']);
-    const email = text(body.email, '이메일', 5, 100).toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw bad('이메일 형식이 올바르지 않습니다.');
+    const email = emailInput(body.email);
     if (typeof body.password !== 'string' || body.password.length < 8 || body.password.length > 64) throw bad('비밀번호는 8~64자로 입력하세요.');
     return { email, password: body.password, name: withName ? text(body.name, '이름', 1, 30) : undefined };
   }

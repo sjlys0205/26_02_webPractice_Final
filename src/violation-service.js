@@ -9,7 +9,7 @@
 // 위반을 기록하면 같은 트랜잭션에서 누적 횟수에 따른 제재(sanction-service.js)를 적용합니다.
 import { AppError, conflict, forbidden, invalidState, missing } from './errors.js';
 import { inTransaction } from './transaction.js';
-import { VIOLATION_TYPES } from './rules.js';
+import { VIOLATION_TYPES, isOperator } from './rules.js';
 import { applySanction, liftAfterVoid, sanctionStatus } from './sanction-service.js';
 import { hasStarted, kstParts } from './time.js';
 
@@ -47,7 +47,7 @@ export function recordViolation(repo, now, actor, reservation, type, description
 
 export function createViolationService(repo, now = () => new Date()) {
   const tx = work => inTransaction(repo.db, work);
-  const requireManager = actor => { if (actor.role !== 'MANAGER') throw forbidden(); };
+  const requireManager = actor => { if (!isOperator(actor)) throw forbidden(); };
 
   return {
     record(actor, reservationId, { type, description }) {

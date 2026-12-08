@@ -174,6 +174,18 @@ export function createRepository(db) {
         ? db.prepare(`${USER_SELECT} WHERE u.status = ? ORDER BY u.created_at, u.id`).all(status)
         : db.prepare(`${USER_SELECT} ORDER BY u.role DESC, u.id`).all();
     },
+    userByEmail(email, exceptId = 0) {
+      return db.prepare('SELECT id FROM users WHERE email = ? AND id <> ?').get(email, exceptId);
+    },
+    insertUser({ email, name, memberNo, role, department, status, salt, hash, reviewedBy = null }) {
+      const result = db.prepare(`INSERT INTO users (email, name, member_no, role, department, status, salt, password_hash, reviewed_by, reviewed_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ${NOW})`).run(email, name, memberNo, role, department, status, salt, hash, reviewedBy);
+      return db.prepare(`${USER_SELECT} WHERE u.id = ?`).get(Number(result.lastInsertRowid));
+    },
+    updateUserInfo(id, { email, name, memberNo, department }) {
+      db.prepare('UPDATE users SET email = ?, name = ?, member_no = ?, department = ? WHERE id = ?').run(email, name, memberNo, department, id);
+      return db.prepare(`${USER_SELECT} WHERE u.id = ?`).get(id);
+    },
     /** 다른 회원(거절 계정 제외)이 쓰는 학번·사번인가 */
     userByMemberNo(memberNo, exceptId = 0) {
       return db.prepare("SELECT id FROM users WHERE member_no = ? AND status <> 'REJECTED' AND id <> ?").get(memberNo, exceptId);

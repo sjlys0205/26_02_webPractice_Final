@@ -47,6 +47,31 @@ export function date(value, label = '날짜') {
 
 const RESERVATION_KEYS = ['roomId', 'date', 'startHour', 'endHour', 'title', 'category', 'headcount', 'nightPledge', 'companions'];
 
+/**
+ * 이메일 형식 검사(소문자로 정규화). 가입·로그인·관리자의 담당자 계정 생성·회원 정보 수정에 공통 사용.
+ *   로컬 부분: 영문·숫자·._%+- (점으로 시작·끝나거나 연속된 점 불가, 64자 이하)
+ *   도메인: 점으로 구분된 영문·숫자·하이픈 이름(하이픈으로 시작·끝 불가) + 2자 이상의 영문 최상위 도메인
+ */
+const EMAIL_LOCAL = /^[a-z0-9_%+-]+(\.[a-z0-9_%+-]+)*$/;
+const EMAIL_DOMAIN = /^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/;
+export function email(value) {
+  const normalized = text(value, '이메일', 5, 100).toLowerCase();
+  const at = normalized.lastIndexOf('@');
+  const local = normalized.slice(0, at), domain = normalized.slice(at + 1);
+  if (at < 1 || local.length > 64 || !EMAIL_LOCAL.test(local) || !EMAIL_DOMAIN.test(domain)) {
+    throw bad('유효한 이메일 주소가 아닙니다. (예: name@campus.ac.kr)');
+  }
+  return normalized;
+}
+
+/** 새 비밀번호 규칙: 영문과 숫자를 포함해 8~64자 */
+export function newPassword(value) {
+  if (typeof value !== 'string' || value.length < 8 || value.length > 64 || !/[A-Za-z]/.test(value) || !/[0-9]/.test(value)) {
+    throw bad('비밀번호는 영문과 숫자를 포함해 8~64자로 입력하세요.');
+  }
+  return value;
+}
+
 /** 학번(학생 9자리)·사번(교직원 5자리) 형식 */
 export function memberNo(value, role) {
   const rule = MEMBER_NO[role];

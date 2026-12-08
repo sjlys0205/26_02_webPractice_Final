@@ -8,7 +8,7 @@ import { createRoomService } from './room-service.js';
 import { createUserService } from './user-service.js';
 import { createViolationService } from './violation-service.js';
 import { AppError, bad, missing } from './errors.js';
-import { ACCOUNT_STATUSES, CATEGORIES, NIGHT_PLEDGE, POLICY, ROLES, ROOM_TYPES, STATUSES, VIOLATION_TYPES, periods, MEMBER_ROOM_TYPES, SANCTION_KINDS, SANCTION_TRACKS } from './rules.js';
+import { ACCOUNT_STATUSES, CATEGORIES, NIGHT_PLEDGE, POLICY, ROLES, ROOM_TYPES, STATUSES, VIOLATION_TYPES, periods, MEMBER_ROOM_TYPES, SANCTION_KINDS, SANCTION_TRACKS, OPERATOR_ROLES } from './rules.js';
 import { kstParts } from './time.js';
 import * as v from './validate.js';
 
@@ -29,7 +29,8 @@ export function createApp({ db, secret, now = () => new Date(), wrapRepo = repo 
   // 담당자 목록: 취소 요청 건에는 "당일 취소 요청" 여부를 함께 표시
   const managerView = r => ({ ...reservations.view(r), sameDayCancel: r.status === 'CANCEL_REQUESTED' || r.status === 'REVOKED' ? reservations.sameDayCancel(r) : false });
   const login = auth.middleware;
-  const manager = [login, requireRole('MANAGER')];
+  const manager = [login, requireRole(...OPERATOR_ROLES)]; // 담당자·관리자
+  const admin = [login, requireRole('ADMIN')];              // 관리자만
 
   app.disable('x-powered-by');
   app.use(express.json({ limit: '16kb' }));
@@ -165,6 +166,39 @@ export function createApp({ db, secret, now = () => new Date(), wrapRepo = repo 
   app.post('/api/users/:id/reject', login, (req, res) => {
     const id = v.positiveId(req.params.id);
     res.json(users.reject(req.user, id, v.reasonInput(req.body, '거절 사유')));
+  });
+  // ── 관리자 전용: 담당자 계정 생성, 회원 정보 수정 ──────────────
+  app.post('/api/admin/managers', ...admin, (req, res) => {
+    v.onlyKeys(req.body, ['email', 'name', 'memberNo', 'department', 'password'], ['email', 'name', 'memberNo', 'password']);
+    const input = {
+      email: v.email(req.body.email),
+      name: v.text(req.body.name, '이름', 1, 30),
+      memberNo: v.memberNo(req.body.memberNo, 'MANAGER'),
+      department: req.body.department === undefined || req.body.department === '' ? null : v.text(req.body.department, '소속', 2, 40),
+      password: v.newPassword(req.body.password),
+    };
+    res.status(201).json(users.createManager(req.user, input));
+  });
+  app.patch('/api/admin/users/:id', ...admin, (req, res) => {
+    const id = v.positiveId(req.params.id);
+    v.onlyKeys(req.body, ['email', 'name', 'memberNo', 'department']);
+    if (!Object.keys(req.body).length) throw bad('수정할 항목을 하나 이상 보내세요.');
+    const patch = {};
+    if (req.body.email !== undefined) patch.email = v.email(req.body.email);
+    if (req.body.name !== undefined) patch.name = v.text(req.body.name, '이름', 1, 30);
+    if (req.body.memberNo !== undefined) {
+      if (typeof req.body.memberNo !== 'string') throw bad('학번·사번은 문자열로 보내세요.');
+      patch.memberNo = req.body.memberNo.trim();
+    }
+    if (req.body.department !== undefined) patch.department = req.body.department === '' ? null : v.text(req.body.department, '소속', 2, 40);
+    res.json(users.updateInfo(req.user, id, patch));
+  });
+  // 담당자·관리자: 예약 내역 직접 수정(변경 사유 필수)
+  app.patch('/api/manage/reservations/:id', ...manager, (req, res) => {
+    const id = v.positiveId(req.params.id);
+    const { reason, ...rest } = v.objectBody(req.body);
+    const patch = v.reservationInput(rest, { partial: true });
+    res.json(reservations.manageUpdate(req.user, id, patch, v.text(reason, '변경 사유', 2, 200)));
   });
   app.patch('/api/users/:id/role', login, (req, res) => {
     const id = v.positiveId(req.params.id);

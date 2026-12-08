@@ -125,7 +125,9 @@
 
   <!-- ───────── 예약 신청 / 수정 ───────── -->
   <main v-else-if="tab === 'apply'" class="narrow">
-    <h2>{{ editingId ? '예약 수정 #' + editingId : '예약 신청' }}</h2>
+    <h2>{{ editingId ? '예약 수정 #' + editingId : '예약 신청' }}
+      <small v-if="manageEdit" class="muted">— {{ manageEdit.name }}({{ roleLabel(manageEdit.role) }}) 님의 예약을 {{ roleLabel(user.role) }}가 수정</small></h2>
+    <p v-if="manageEdit" class="muted">신청자 기준으로 규칙을 다시 검사합니다(대여 대상·학생 시간 한도·이용자 등록·승인 예약과 겹침). 승인된 예약을 옮기면 새 시간과 겹치는 대기 신청은 자동 거절됩니다.</p>
     <div v-if="mySanction && mySanction.applied" class="card sanction applied">
       <b>{{ mySanction.kind === 'PERMANENT' ? '영구 이용정지' : '예약 제한 중' }}</b>
       <span>{{ mySanction.message }}</span>
@@ -152,8 +154,8 @@
       </div>
       <p :class="['muted', { warn: overStudentLimit }]">
         이용 {{ form.endHour - form.startHour }}시간
-        <template v-if="user && user.role === 'STUDENT'"> · 학생은 하루 합계 {{ policies.studentMaxHoursPerDay }}시간까지</template>
-        <template v-else-if="user && user.role === 'STAFF'"> · 교직원은 시간 제한 없음</template>
+        <template v-if="formRole === 'STUDENT'"> · 학생은 하루 합계 {{ policies.studentMaxHoursPerDay }}시간까지</template>
+        <template v-else-if="formRole === 'STAFF'"> · 교직원은 시간 제한 없음</template>
       </p>
       <p v-if="needsPledge" class="pledge-state">
         {{ policies.dayEndHour }}시 이후 이용 → 야간 이용 서약서 동의 필요:
@@ -186,9 +188,12 @@
         <button type="button" class="ghost" @click="form.companions.push({ name: '', memberNo: '' })"
                 :disabled="form.companions.length + 1 >= selectedRoom.capacity">+ 이용자 추가</button>
       </fieldset>
+      <label v-if="manageEdit">변경 사유 <small class="muted">(신청자의 변경 이력에 표시됩니다)</small>
+        <input v-model="manageReason" required minlength="2" maxlength="200" placeholder="예: 303호 공사로 306호로 변경">
+      </label>
       <div class="actions">
         <button class="primary" :disabled="busy">{{ editingId ? '수정 저장' : '신청하기' }}</button>
-        <button v-if="editingId" type="button" class="ghost" @click="resetForm(); go('mine')">취소</button>
+        <button v-if="editingId" type="button" class="ghost" @click="cancelEdit">취소</button>
       </div>
     </form>
   </main>
@@ -214,7 +219,7 @@
             </td>
           </tr>
           <tr v-if="histories[r.id]" class="history-row"><td colspan="7">
-            <ol><li v-for="h in histories[r.id]" :key="h.id">{{ h.createdAt.replace('T', ' ').slice(0, 19) }} UTC · {{ h.actorName }} · {{ h.action }}
+            <ol><li v-for="h in histories[r.id]" :key="h.id">{{ kstTime(h.createdAt) }} · {{ h.actorName }} · {{ actionLabel(h.action) }}
               ({{ h.fromStatus || '-' }} → {{ h.toStatus }})<span v-if="h.reason"> · {{ h.reason }}</span></li></ol>
           </td></tr>
         </template>
@@ -258,6 +263,7 @@
               <button class="primary" @click="approveCancel(r)" :disabled="busy">승인 취소</button>
               <button class="ghost" @click="denyCancel(r)" :disabled="busy">반려</button>
             </template>
+            <button v-if="['PENDING', 'APPROVED', 'CANCEL_REQUESTED'].includes(r.status) && !isStarted(r)" class="ghost" @click="startManageEdit(r)" :disabled="busy">수정</button>
             <button v-if="r.status === 'APPROVED' && isStarted(r)" class="danger" @click="noShow(r)" :disabled="busy">No-Show</button>
             <button v-if="['APPROVED', 'CANCEL_REQUESTED', 'REVOKED', 'NO_SHOW'].includes(r.status)" class="ghost" @click="openViolation(r)">위반 기록</button>
           </td>
@@ -281,7 +287,7 @@
             <option v-for="(label, key) in policies.roomTypes" :key="key" :value="key">{{ label }}</option>
           </select>
         </label>
-        <label>학생 수용 인원<input type="number" v-model.number="roomForm.capacity" min="1" max="1000" required></label>
+        <label>수용 인원<input type="number" v-model.number="roomForm.capacity" min="1" max="1000" required></label>
         <label>정렬 순서 <small class="muted">(대시보드 열 순서)</small><input type="number" v-model.number="roomForm.sortOrder" min="0"></label>
       </div>
       <div class="radio-row">대여 가능 대상
@@ -330,9 +336,26 @@
       </tbody>
     </table>
 
+    <template v-if="isAdmin">
+      <h2 style="margin-top: 28px">담당자 계정 생성 <small class="muted">(관리자 전용)</small></h2>
+      <form class="card room-form" @submit.prevent="createManager">
+        <div class="row">
+          <label>이메일<input v-model.trim="managerForm.email" type="email" required maxlength="100" placeholder="예: facility@campus.ac.kr"></label>
+          <label>이름<input v-model.trim="managerForm.name" required maxlength="30"></label>
+          <label>사번 (5자리)<input v-model.trim="managerForm.memberNo" required inputmode="numeric" pattern="[0-9]{5}" maxlength="5"></label>
+        </div>
+        <div class="row">
+          <label>소속<input v-model.trim="managerForm.department" maxlength="40" placeholder="예: 시설관리팀"></label>
+          <label>초기 비밀번호<input v-model="managerForm.password" type="password" required minlength="8" maxlength="64" autocomplete="new-password"></label>
+        </div>
+        <p class="muted">이메일 형식(예: name@campus.ac.kr)과 이메일·사번 중복을 서버에서 검사합니다. 생성된 담당자 계정은 바로 로그인할 수 있습니다.</p>
+        <button class="primary" :disabled="busy">담당자 계정 만들기</button>
+      </form>
+    </template>
+
     <h2 style="margin-top: 28px">전체 회원</h2>
     <table class="list">
-      <thead><tr><th>#</th><th>이름</th><th>학번·사번</th><th>이메일</th><th>소속</th><th>신분</th><th>계정 상태</th><th>신분 변경</th></tr></thead>
+      <thead><tr><th>#</th><th>이름</th><th>학번·사번</th><th>이메일</th><th>소속</th><th>신분</th><th>계정 상태</th><th>관리</th></tr></thead>
       <tbody>
         <tr v-for="u in allUsers" :key="u.id" :class="{ inactive: u.status !== 'ACTIVE' }">
           <td>{{ u.id }}</td><td>{{ u.name }}</td><td>{{ u.memberNo }}</td><td>{{ u.email }}</td><td>{{ u.department || '-' }}</td>
@@ -344,6 +367,7 @@
               <button v-if="u.role === 'STUDENT'" class="ghost" @click="changeRole(u, 'STAFF')" :disabled="busy">교직원으로 변경</button>
               <button v-else class="ghost" @click="changeRole(u, 'STUDENT')" :disabled="busy">학생으로 변경</button>
             </template>
+            <button v-if="isAdmin" class="ghost" @click="openEditUser(u)" :disabled="busy">정보 수정</button>
           </td>
         </tr>
       </tbody>
@@ -443,6 +467,23 @@
       </table>
     </template>
   </main>
+
+  <!-- ───────── 회원 정보 수정 (관리자) ───────── -->
+  <div v-if="editUserForm" class="modal-back" @click.self="editUserForm = null">
+    <form class="modal" @submit.prevent="saveUserInfo">
+      <h3>회원 정보 수정 #{{ editUserForm.id }} <small class="muted">({{ roleLabel(editUserForm.role) }})</small></h3>
+      <label>이메일<input v-model.trim="editUserForm.email" type="email" required maxlength="100"></label>
+      <label>이름<input v-model.trim="editUserForm.name" required maxlength="30"></label>
+      <label>{{ memberNoLabel(editUserForm.role) }} ({{ memberNoDigits(editUserForm.role) }}자리)
+        <input v-model.trim="editUserForm.memberNo" required inputmode="numeric" :maxlength="memberNoDigits(editUserForm.role)"></label>
+      <label>소속<input v-model.trim="editUserForm.department" maxlength="40" :required="editUserForm.role === 'STAFF'"></label>
+      <p class="muted">신분 변경은 목록의 [교직원으로 변경]·[학생으로 변경]을 사용합니다.</p>
+      <div class="actions">
+        <button class="primary" :disabled="busy">저장</button>
+        <button type="button" class="ghost" @click="editUserForm = null">닫기</button>
+      </div>
+    </form>
+  </div>
 
   <!-- ───────── 위반 기록 입력 (담당자) ───────── -->
   <div v-if="violationTarget" class="modal-back" @click.self="violationTarget = null">

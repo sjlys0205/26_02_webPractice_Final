@@ -1,4 +1,4 @@
-# 강의실 예약 관리 시스템 — 설계 (v0.5, 2026-12-08)
+# 강의실 예약 관리 시스템 — 설계 (v0.6, 2026-12-08)
 
 > 보고서 02장(설계)의 초안입니다. ❓ 표시는 확정이 필요한 결정입니다.
 
@@ -19,7 +19,12 @@
 | 비로그인 방문자 | — | 대시보드(날짜별 강의실 이용 현황) 조회 |
 | STUDENT (학생) | 회원가입 | 예약 신청(**하루 합계 최대 3시간**), 본인 예약 수정(대기 중)·취소 |
 | STAFF (교직원) | 회원가입에서 교직원 선택(소속 입력) → **담당자 승인 후 활성화** | 학생과 같음, **시간 제한 없음**(운영 시간 안에서) |
-| MANAGER (담당자) | 시드 계정 | 강의실 추가·수정·삭제·운영 중지, 예약 승인·거절, 교직원 가입 승인·거절, 신분 변경 |
+| MANAGER (담당자) | **관리자가 생성** (시드 1개) | 강의실 추가·수정·삭제·운영 중지, 예약 승인·거절·**직접 수정**, 교직원 가입 승인·거절, 신분 변경, 위반 기록·철회 |
+| ADMIN (관리자) | 시드 계정 | 담당자 업무 전체 + **회원 정보 수정**(이메일·이름·학번/사번·소속) + **담당자 계정 생성**(이메일 유효성·중복 검사) |
+
+- 서버는 `OPERATOR_ROLES = ['MANAGER','ADMIN']`로 운영 업무 권한을, `requireRole('ADMIN')`으로 관리자 전용 권한을 검사
+- 담당자·관리자 계정은 가입으로 만들 수 없고(가입은 학생·교직원만), 승인·신분 변경 대상도 아님
+- 이메일 유효성: 로컬 부분(영문·숫자·._%+-, 점으로 시작·끝·연속 불가, 64자 이하) + 도메인(영문·숫자·하이픈 이름, 2자 이상 영문 최상위 도메인), 소문자로 저장. 가입·로그인·담당자 생성·회원 정보 수정에 공통 적용
 
 ### 계정 상태전이 (교직원 가입)
 
@@ -75,7 +80,7 @@ sanctions (id, user_id FK, track[NO_SHOW|GENERAL], level, kind[WARNING|RESTRICTI
 
 - `title`(2~30자)은 대시보드에 **공개 표시**되는 이용 목적 (예: "연구세미나2"). 신청자 이름은 공개하지 않음
 - `category`: CLASS(수업)·SEMINAR(세미나)·STUDY(스터디)·MEETING(회의)·EVENT(행사)·ETC → 대시보드 블록 색상
-- 강의실 속성: 강의실 명(`name`), 위치(`location`), 구분(`room_type`: 강의실·세미나실·회의실·스터디룸), 학생 수용 인원(`capacity`), 대여 가능 대상(`allow_student`·`allow_staff`, 최소 1개)
+- 강의실 속성: 강의실 명(`name`), 위치(`location`), 구분(`room_type`: 강의실·세미나실·회의실·스터디룸), 수용 인원(`capacity`), 대여 가능 대상(`allow_student`·`allow_staff`, 최소 1개)
 - 대시보드 상단 그룹 헤더는 `위치(구분)`
 
 ## 4-1. 대시보드 구성 (dashboard_example.jpg 기준)
@@ -150,6 +155,7 @@ sanctions (id, user_id FK, track[NO_SHOW|GENERAL], level, kind[WARNING|RESTRICTI
 |---|---|---|---|
 | 신청 | STUDENT·STAFF | 강의실 활성, **대여 가능 대상**, 운영 시간, 야간 서약, 미시작·30일 이내, 인원, 본인 시간 중복 없음, 학생 3시간, **같은 강의실·시간 APPROVED 없음** | 400 / 404 / 409 SLOT_TAKEN |
 | 수정 | 신청자 본인 | PENDING, 신청 조건 재검사 | 403 / 409 |
+| 담당자 수정 | MANAGER·ADMIN | PENDING·APPROVED·CANCEL_REQUESTED, 시작 전, **변경 사유 필수**, **신청자 기준**으로 신청 조건 재검사, 승인 상태 유지. 승인 예약을 옮긴 자리의 대기 신청은 자동 거절 (`MANAGE_UPDATE` 이력) | 400 / 403 / 409 |
 | 취소 / 취소 요청 | 신청자 본인 | 시작 전. PENDING → 즉시 취소, APPROVED → 취소 요청 | 403 / 409 TOO_LATE |
 | 승인 취소 | MANAGER | CANCEL_REQUESTED. 당일 취소 위반을 함께 기록하려면 당일 요청이어야 함(아니면 전체 거절) | 403 / 409 |
 | 취소 요청 반려 | MANAGER | CANCEL_REQUESTED, 사유 필수 → 다시 APPROVED | 400 / 403 / 409 |
@@ -162,7 +168,11 @@ sanctions (id, user_id FK, track[NO_SHOW|GENERAL], level, kind[WARNING|RESTRICTI
 | 강의실 삭제 | MANAGER | **예약 기록이 한 건도 없을 때만** 실제 삭제. 기록이 있으면 거절하고 운영 중지 안내 | 409 ROOM_HAS_RESERVATIONS |
 | 강의실 운영 중지 | MANAGER | 행은 보존. 예정 PENDING→REJECTED, 예정 APPROVED·취소 요청→REVOKED, 사유 기록 (한 트랜잭션) | 403 / 404 / 409 |
 | 교직원 가입 승인·거절 | MANAGER | 대상 계정이 PENDING | 403 / 409 |
-| 신분 변경 | MANAGER | 대상 계정 ACTIVE, 담당자 계정 제외 | 403 / 409 |
+| 신분 변경 | MANAGER·ADMIN | 대상 계정 ACTIVE, 담당자·관리자 계정 제외 | 403 / 409 |
+| 회원 정보 수정 | ADMIN | 학번·사번 형식은 대상 신분 기준, 이메일·번호 중복 불가, 교직원 소속 필수 | 400 / 403 / 409 |
+| 담당자 계정 생성 | ADMIN | 유효한 이메일, 사번 5자리, 이메일·사번 중복 불가, 비밀번호 규칙 | 400 / 403 / 409 |
+
+- DB 트리거 `trg_no_double_occupy_on_move`: 승인된 예약의 강의실·날짜·시간을 옮길 때도 다른 점유 예약과 겹치면 거부 (담당자 수정의 최종 방어선)
 
 ### 트랜잭션 경계 (`BEGIN IMMEDIATE` … `COMMIT` / 오류 시 `ROLLBACK`)
 1. **승인**: 예약 APPROVED + 이력 + 겹치는 PENDING N건 REJECTED + AUTO_REJECT 이력 N건
@@ -208,7 +218,10 @@ sanctions (id, user_id FK, track[NO_SHOW|GENERAL], level, kind[WARNING|RESTRICTI
 | DELETE | /api/rooms/:id | MANAGER | 삭제 (예약 기록 없을 때만) |
 | GET | /api/manage/users?status= | MANAGER | 회원 목록·승인 대기 목록 |
 | POST | /api/users/:id/approve, /reject | MANAGER | 교직원 가입 승인·거절(사유) |
-| PATCH | /api/users/:id/role | MANAGER | 신분 변경 {role, memberNo} (STUDENT↔STAFF, 새 학번·사번) |
+| PATCH | /api/manage/reservations/:id | MANAGER·ADMIN | 예약 직접 수정 {변경할 값…, reason} |
+| POST | /api/admin/managers | ADMIN | 담당자 계정 생성 {email, name, memberNo, department?, password} |
+| PATCH | /api/admin/users/:id | ADMIN | 회원 정보 수정 {email?, name?, memberNo?, department?} |
+| PATCH | /api/users/:id/role | MANAGER·ADMIN | 신분 변경 {role, memberNo} (STUDENT↔STAFF, 새 학번·사번) |
 
 ## 8. 자동화 테스트 계획 (안내문 5쪽 표와 대응)
 

@@ -38,6 +38,7 @@ export async function fixture(t, { now = DEFAULT_NOW, wrapRepo } = {}) {
 
   const login = async email => (await request('/api/auth/login', { method: 'POST', body: { email, password: PASSWORD } })).data.accessToken;
   const tokens = {
+    admin: await login('admin@campus.test'),
     manager: await login('manager@campus.test'),
     staff: await login('staff@campus.test'),
     student1: await login('student1@campus.test'),
