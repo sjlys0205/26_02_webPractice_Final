@@ -39,3 +39,13 @@ export function hasEnded(date, endHour, now) {
   if (date !== today) return date < today;
   return endHour <= hour;
 }
+
+/** ISO 시각 → 'YYYY-MM-DD HH:mm' (KST) — 안내 문구용 */
+export function formatKst(iso) {
+  const shifted = new Date(new Date(iso).getTime() + KST_OFFSET_MS);
+  return shifted.toISOString().slice(0, 16).replace('T', ' ');
+}
+
+export function addDaysToInstant(instant, days) {
+  return new Date(instant.getTime() + days * 24 * 60 * 60 * 1000);
+}

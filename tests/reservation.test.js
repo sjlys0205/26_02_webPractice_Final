@@ -101,7 +101,8 @@ test('R17 대여 가능 대상: 교직원 전용 강의실에 학생 신청 403,
   assert.equal(studentToStaffRoom.data.code, 'ROOM_ROLE_RESTRICTED');
   assert.equal((await f.apply('staff', { roomId: 10 })).status, 201);
   assert.equal((await f.apply('staff', { roomId: 11, startHour: 13, endHour: 14 })).data.code, 'ROOM_ROLE_RESTRICTED');
-  assert.equal((await f.apply('student2', { roomId: 11, startHour: 13, endHour: 14 })).status, 201);
+  const companions = [{ name: '최학생', memberNo: '202600003' }, { name: '정학생', memberNo: '202600004' }];
+  assert.equal((await f.apply('student2', { roomId: 11, startHour: 13, endHour: 14, companions })).status, 201);
   const a = await f.apply('student1', { roomId: 3, startHour: 15, endHour: 16 });
   const moved = await f.request(`/api/reservations/${a.data.id}`, { token: f.tokens.student1, method: 'PATCH', body: { roomId: 10 } });
   assert.equal(moved.data.code, 'ROOM_ROLE_RESTRICTED', '수정으로 전용 강의실에 옮길 수도 없음');

@@ -2,16 +2,17 @@
 // 상태 변경과 이력 저장을 하나의 트랜잭션으로 묶습니다.
 import { AppError, conflict, forbidden, invalidState, missing } from './errors.js';
 import { inTransaction } from './transaction.js';
-import { NIGHT_PLEDGE, OCCUPYING, POLICY, RESERVER_ROLES, SLOT_TAKEN_MESSAGE, displayStatus } from './rules.js';
+import { MEMBER_ROOM_TYPES, NIGHT_PLEDGE, OCCUPYING, POLICY, RESERVER_ROLES, ROOM_TYPES, SLOT_TAKEN_MESSAGE, displayStatus, minMembers } from './rules.js';
 import { addDays, hasStarted, kstParts } from './time.js';
 import { cancelledOnSameDay, recordViolation } from './violation-service.js';
+import { assertCanReserve } from './sanction-service.js';
 
 const slotTaken = () => conflict('SLOT_TAKEN', SLOT_TAKEN_MESSAGE);
 const tooLate = () => conflict('TOO_LATE', '이미 시작되었거나 지난 예약은 변경할 수 없습니다.');
 
 export function createReservationService(repo, now = () => new Date()) {
   const tx = work => inTransaction(repo.db, work);
-  const view = reservation => reservation && { ...reservation, displayStatus: displayStatus(reservation, now()) };
+  const view = reservation => reservation && { ...reservation, displayStatus: displayStatus(reservation, now()), members: repo.members(reservation.id) };
 
   /**
    * 신청·수정 공통 규칙. 트랜잭션 안에서 호출해 DB의 최신 상태를 기준으로 판단합니다.
@@ -43,7 +44,9 @@ export function createReservationService(repo, now = () => new Date()) {
     if (hasStarted(input.date, input.startHour, current)) throw new AppError(400, 'PAST_TIME', '이미 지났거나 시작된 시간은 예약할 수 없습니다.');
     const lastDate = addDays(kstParts(current).date, POLICY.maxDaysAhead);
     if (input.date > lastDate) throw new AppError(400, 'TOO_FAR', `예약은 오늘부터 ${POLICY.maxDaysAhead}일 이내(${lastDate}까지)만 가능합니다.`);
-    // ④ 인원
+    // ④ 인원 (세미나실·스터디룸은 함께 이용할 사람을 등록하고, 신청자 포함 등록 인원이 이용 인원이 됩니다)
+    const members = resolveMembers(actor, room, input);
+    if (members) input.headcount = members.length + 1;
     if (input.headcount > room.capacity) throw new AppError(400, 'CAPACITY_EXCEEDED', `이 강의실의 수용 인원은 ${room.capacity}명입니다.`);
     // ⑤ 본인 중복: 같은 시간에 다른(또는 같은) 강의실 예약이 이미 있음 → 같은 요청 두 번 전송도 여기서 막힘
     if (repo.userOverlaps(actor.id, input.date, input.startHour, input.endHour, exceptId).length) {
@@ -60,6 +63,36 @@ export function createReservationService(repo, now = () => new Date()) {
     }
     // ⑦ 이미 승인된(자리를 점유한) 예약과 겹치면 신청 단계에서 바로 안내
     if (repo.roomOverlaps(input.roomId, input.date, input.startHour, input.endHour, OCCUPYING, exceptId).length) throw slotTaken();
+    return members;
+  }
+
+  /**
+   * 세미나실·스터디룸: 신청자를 제외한 이용자(이름 + 학번·사번)가 등록된 회원과 일치하는지 확인하고
+   * 신청자 포함 인원이 수용 인원의 1/2 이상인지 검사합니다. 다른 구분의 강의실이면 null.
+   */
+  function resolveMembers(actor, room, input) {
+    const list = input.companions ?? [];
+    if (!MEMBER_ROOM_TYPES.includes(room.roomType)) {
+      if (list.length) throw new AppError(400, 'BAD_INPUT', '함께 이용하는 사람은 세미나실·스터디룸 예약에서만 등록합니다.');
+      return null;
+    }
+    const mismatched = [], ids = new Set();
+    for (const { name, memberNo } of list) {
+      const found = repo.userByMember(name, memberNo);
+      if (!found) { mismatched.push(`${name}(${memberNo})`); continue; }
+      if (found.id === actor.id) throw new AppError(400, 'BAD_INPUT', '신청자 본인은 이용자 목록에 적지 않습니다.');
+      if (ids.has(found.id)) throw new AppError(400, 'BAD_INPUT', `${name}(${memberNo})이(가) 두 번 등록되었습니다.`);
+      ids.add(found.id);
+    }
+    if (mismatched.length) {
+      throw new AppError(400, 'COMPANION_MISMATCH', `등록된 회원 정보와 일치하지 않습니다: ${mismatched.join(', ')} (이름과 학번·사번을 확인하세요)`);
+    }
+    const required = minMembers(room.capacity);
+    if (ids.size + 1 < required) {
+      throw new AppError(400, 'MIN_MEMBERS',
+        `${ROOM_TYPES[room.roomType]}은(는) 수용 인원(${room.capacity}명)의 1/2 이상인 ${required}명 이상(신청자 포함)이 등록되어야 신청할 수 있습니다. (현재 ${ids.size + 1}명)`);
+    }
+    return [...ids];
   }
 
   const pledgeFields = input => input.endHour > POLICY.dayEndHour
@@ -92,8 +125,10 @@ export function createReservationService(repo, now = () => new Date()) {
     apply(actor, input) {
       if (!RESERVER_ROLES.includes(actor.role)) throw forbidden();
       return view(tx(() => {
-        checkReservationRules(actor, input);
+        assertCanReserve(repo, now, actor.id);
+        const members = checkReservationRules(actor, input);
         const created = repo.insertReservation({ ...input, userId: actor.id, ...pledgeFields(input) });
+        if (members) repo.setMembers(created.id, members);
         repo.addHistory({ reservationId: created.id, actorId: actor.id, action: 'APPLY', toStatus: 'PENDING' });
         return created;
       }));
@@ -107,6 +142,7 @@ export function createReservationService(repo, now = () => new Date()) {
         if (current.userId !== actor.id) throw forbidden();
         if (current.status !== 'PENDING') throw invalidState('승인 대기 중인 예약만 수정할 수 있습니다.');
         if (hasStarted(current.date, current.startHour, now())) throw tooLate();
+        assertCanReserve(repo, now, actor.id);
         // 수정 시점의 신분 기준으로 다시 검사합니다(신분 변경 이후 수정하는 경우 포함).
         const merged = {
           roomId: current.roomId, date: current.date, startHour: current.startHour, endHour: current.endHour,
@@ -114,8 +150,16 @@ export function createReservationService(repo, now = () => new Date()) {
           nightPledge: current.nightPledgeVersion !== null,
           ...patch,
         };
-        checkReservationRules(actor, merged, current.id);
+        // 이용자 목록을 따로 보내지 않았으면 기존 목록을 유지(세미나실·스터디룸을 유지하는 경우에만)
+        if (patch.companions === undefined) {
+          const room = repo.room(merged.roomId);
+          if (room && MEMBER_ROOM_TYPES.includes(room.roomType)) {
+            merged.companions = repo.members(current.id).map(({ name, memberNo }) => ({ name, memberNo }));
+          }
+        }
+        const members = checkReservationRules(actor, merged, current.id);
         const updated = repo.updateReservation(current.id, { ...merged, ...pledgeFields(merged) });
+        repo.setMembers(current.id, members ?? []);
         repo.addHistory({ reservationId: current.id, actorId: actor.id, action: 'UPDATE', fromStatus: 'PENDING', toStatus: 'PENDING' });
         return updated;
       }));

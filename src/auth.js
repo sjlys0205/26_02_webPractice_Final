@@ -3,7 +3,7 @@
 import jwt from 'jsonwebtoken';
 import { AppError, conflict, forbidden, unauthorized } from './errors.js';
 import { hashPassword, verifyPassword } from './password.js';
-import { onlyKeys, text } from './validate.js';
+import { memberNo as memberNoInput, onlyKeys, text } from './validate.js';
 import { bad } from './errors.js';
 import { inTransaction } from './transaction.js';
 
@@ -11,14 +11,19 @@ const ISSUER = 'classroom-reservation';
 const AUDIENCE = 'classroom-reservation-web';
 const TOKEN_TTL = '2h';
 
-export const publicUser = user => ({ id: user.id, email: user.email, name: user.name, role: user.role, department: user.department, status: user.status });
+export const publicUser = user => ({
+  id: user.id, email: user.email, name: user.name, memberNo: user.member_no ?? user.memberNo,
+  role: user.role, department: user.department, status: user.status,
+});
+
+const memberNoTaken = () => conflict('MEMBER_NO_TAKEN', '이미 가입된 학번·사번입니다. 본인 정보가 맞다면 담당 부서에 문의하세요.');
 
 export function createAuth(db, secret) {
   const findByEmail = email => db.prepare('SELECT * FROM users WHERE email = ?').get(email);
   const findById = id => db.prepare('SELECT * FROM users WHERE id = ?').get(id);
 
   function parseCredentials(body, withName) {
-    onlyKeys(body, withName ? ['email', 'name', 'password', 'role', 'department'] : ['email', 'password'], withName ? ['email', 'name', 'password'] : ['email', 'password']);
+    onlyKeys(body, withName ? ['email', 'name', 'memberNo', 'password', 'role', 'department'] : ['email', 'password'], withName ? ['email', 'name', 'memberNo', 'password'] : ['email', 'password']);
     const email = text(body.email, '이메일', 5, 100).toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw bad('이메일 형식이 올바르지 않습니다.');
     if (typeof body.password !== 'string' || body.password.length < 8 || body.password.length > 64) throw bad('비밀번호는 8~64자로 입력하세요.');
@@ -28,6 +33,7 @@ export function createAuth(db, secret) {
   return {
     /**
      * 회원가입: 신분은 학생(STUDENT) 또는 교직원(STAFF)만 선택할 수 있습니다(담당자는 불가).
+     * 이름과 학번(학생 9자리)·사번(교직원 5자리)은 가입 때만 입력하며 이후 본인이 바꿀 수 없습니다.
      * 학생은 바로 ACTIVE. 교직원은 이용 시간 제한이 없으므로 PENDING으로 만들고 담당자 승인 후 활성화합니다.
      */
     signup(body) {
@@ -37,26 +43,30 @@ export function createAuth(db, secret) {
       if (!['STUDENT', 'STAFF'].includes(role)) throw bad('가입 신분은 STUDENT(학생) 또는 STAFF(교직원)만 선택할 수 있습니다.');
       const department = body.department === undefined || body.department === '' ? null : text(body.department, '소속', 2, 40);
       if (role === 'STAFF' && !department) throw bad('교직원 가입은 소속(학과·부서)을 입력해야 합니다.');
+      const memberNo = memberNoInput(body.memberNo, role);
       const { salt, hash } = hashPassword(password);
       const status = role === 'STAFF' ? 'PENDING' : 'ACTIVE';
       try {
         return inTransaction(db, () => {
           const existing = findByEmail(email);
           if (existing && existing.status !== 'REJECTED') throw conflict('EMAIL_TAKEN', '이미 가입된 이메일입니다.');
+          const sameNo = db.prepare("SELECT id FROM users WHERE member_no = ? AND status <> 'REJECTED'").get(memberNo);
+          if (sameNo) throw memberNoTaken();
           if (existing) {
             // 가입이 거절된 이메일은 다시 가입할 수 있습니다. 거절된 계정은 로그인한 적이 없어
             // 예약·위반 기록이 없으므로 같은 행을 새 가입 정보로 덮어쓰고 심사 기록을 비웁니다.
-            db.prepare(`UPDATE users SET name = ?, role = ?, department = ?, status = ?, salt = ?, password_hash = ?,
+            db.prepare(`UPDATE users SET name = ?, member_no = ?, role = ?, department = ?, status = ?, salt = ?, password_hash = ?,
               reviewed_by = NULL, reviewed_at = NULL, review_reason = NULL, created_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-              WHERE id = ? AND status = 'REJECTED'`).run(name, role, department, status, salt, hash, existing.id);
+              WHERE id = ? AND status = 'REJECTED'`).run(name, memberNo, role, department, status, salt, hash, existing.id);
             return publicUser(findById(existing.id));
           }
-          const result = db.prepare('INSERT INTO users (email, name, role, department, status, salt, password_hash) VALUES (?, ?, ?, ?, ?, ?, ?)')
-            .run(email, name, role, department, status, salt, hash);
+          const result = db.prepare('INSERT INTO users (email, name, member_no, role, department, status, salt, password_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+            .run(email, name, memberNo, role, department, status, salt, hash);
           return publicUser(findById(Number(result.lastInsertRowid)));
         });
       } catch (error) {
         // 같은 이메일로 거의 동시에 가입하면 위 검사를 둘 다 통과할 수 있으므로 UNIQUE 제약 오류도 409로 바꿉니다.
+        if (String(error.message).includes('member_no')) throw memberNoTaken();
         if (String(error.message).includes('UNIQUE')) throw conflict('EMAIL_TAKEN', '이미 가입된 이메일입니다.');
         throw error;
       }
@@ -79,16 +89,13 @@ export function createAuth(db, secret) {
       return { accessToken, user: publicUser(user) };
     },
 
-    /** 마이페이지: 이름·소속 변경 (이메일·신분은 변경 불가: 신분 변경은 담당자만) */
+    /** 마이페이지: 소속만 변경 (이메일·이름·학번·사번·신분은 본인이 변경 불가 → 담당 부서 문의) */
     updateProfile(actor, body) {
-      onlyKeys(body, ['name', 'department']);
-      if (!Object.keys(body).length) throw bad('변경할 항목을 하나 이상 보내세요.');
+      onlyKeys(body, ['department'], ['department']);
       const current = findById(actor.id);
-      const name = body.name === undefined ? current.name : text(body.name, '이름', 1, 30);
-      let department = current.department;
-      if (body.department !== undefined) department = body.department === '' ? null : text(body.department, '소속', 2, 40);
+      const department = body.department === '' ? null : text(body.department, '소속', 2, 40);
       if (current.role === 'STAFF' && !department) throw bad('교직원은 소속을 비울 수 없습니다.');
-      db.prepare('UPDATE users SET name = ?, department = ? WHERE id = ?').run(name, department, actor.id);
+      db.prepare('UPDATE users SET department = ? WHERE id = ?').run(department, actor.id);
       return publicUser(findById(actor.id));
     },
 

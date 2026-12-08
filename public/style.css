@@ -119,3 +119,12 @@ tr.inactive { opacity: .5; }
 .modal textarea { min-height: 70px; }
 .st-CANCEL_REQUESTED { color: var(--warn); } .st-REVOKED, .st-NO_SHOW { color: var(--danger); }
 .reason.warn { color: var(--warn); }
+
+/* 세미나실·스터디룸 이용자 등록 */
+.companions { border: 1px solid var(--line, #333); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.companions legend { padding: 0 6px; }
+.companion-row { align-items: center; }
+.companion-row input { flex: 1; }
+.notice-line { font-size: 0.85em; margin: 4px 0 8px; }
+.sanction-rules { margin-bottom: 12px; }
+.sanction-rules p { margin: 6px 0; }

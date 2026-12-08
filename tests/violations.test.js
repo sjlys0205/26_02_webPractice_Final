@@ -124,8 +124,8 @@ test('V07 마이페이지: 본인 위반 이력과 제재 적용 여부, 철회�
 
   const mine = await violationsOf(f, 'student1');
   assert.equal(mine.data.violations.length, 2);
-  assert.equal(mine.data.sanction.applied, false);
-  assert.equal(mine.data.sanction.total, 2);
+  assert.equal(mine.data.sanction.applied, true, '노쇼 외 통합 2회 → 7일 예약 제한');
+  assert.equal(mine.data.sanction.counts.GENERAL.count, 2);
   assert.equal((await violationsOf(f, 'student2')).data.violations.length, 0, '다른 이용자의 위반은 보이지 않음');
   assert.equal((await f.request('/api/manage/violations', { token: f.tokens.student1 })).status, 403);
 
@@ -135,15 +135,19 @@ test('V07 마이페이지: 본인 위반 이력과 제재 적용 여부, 철회�
   assert.equal((await f.request(`/api/violations/${v1.id}/void`, { token: f.tokens.manager, method: 'POST', body: { reason: '다시 철회' } })).status, 409);
   const after = await violationsOf(f, 'student1');
   assert.equal(after.data.violations.length, 2, '철회해도 이력은 남음');
-  assert.equal(after.data.sanction.total, 1, '제재 집계에서는 제외');
+  assert.equal(after.data.sanction.counts.GENERAL.count, 1, '제재 집계에서는 제외');
+  assert.equal(after.data.sanction.applied, false, '2회 단계 제재(7일 제한) 해제');
+  assert.equal(after.data.sanction.kind, 'WARNING');
   assert.equal((await record(f, a, { type: 'POOR_CLEANUP' })).status, 201, '철회한 유형은 다시 기록 가능');
 });
 
 // ── 마이페이지: 계정 정보 변경 ─────────────────────────────────
-test('V08 마이페이지: 이름 변경, 비밀번호 변경(현재 비밀번호 확인), 신분·이메일은 변경 불가', async t => {
+test('V08 마이페이지: 소속·비밀번호만 변경(현재 비밀번호 확인), 이름·학번·신분·이메일은 변경 불가', async t => {
   const f = await fixture(t);
-  const renamed = await f.request('/api/me', { token: f.tokens.student1, method: 'PATCH', body: { name: '이학생2' } });
-  assert.equal(renamed.data.name, '이학생2');
+  assert.equal((await f.request('/api/me', { token: f.tokens.student1, method: 'PATCH', body: { name: '이학생2' } })).status, 400, '이름 변경 불가');
+  assert.equal((await f.request('/api/me', { token: f.tokens.student1, method: 'PATCH', body: { memberNo: '202600099' } })).status, 400, '학번 변경 불가');
+  assert.equal(f.db.prepare('SELECT name FROM users WHERE id = 3').get().name, '이학생');
+  assert.equal((await f.request('/api/me', { token: f.tokens.staff, method: 'PATCH', body: { department: '컴퓨터공학과' } })).data.department, '컴퓨터공학과');
   assert.equal((await f.request('/api/me', { token: f.tokens.student1, method: 'PATCH', body: { role: 'STAFF' } })).status, 400);
   assert.equal((await f.request('/api/me', { token: f.tokens.student1, method: 'PATCH', body: { email: 'x@x.test' } })).status, 400);
   assert.equal((await f.request('/api/me', { token: f.tokens.staff, method: 'PATCH', body: { department: '' } })).status, 400, '교직원 소속 필수');

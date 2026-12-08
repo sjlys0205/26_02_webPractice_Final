@@ -5,9 +5,9 @@ import { fixture } from './helpers.js';
 
 test('A01 회원가입: 학생 역할로 생성되고 비밀번호는 해시로 저장된다', async t => {
   const f = await fixture(t);
-  const res = await f.request('/api/auth/signup', { method: 'POST', body: { email: 'New@Campus.test', name: '신입생', password: 'abcd1234' } });
+  const res = await f.request('/api/auth/signup', { method: 'POST', body: { email: 'New@Campus.test', name: '신입생', memberNo: '202612345', password: 'abcd1234' } });
   assert.equal(res.status, 201);
-  assert.deepEqual({ email: res.data.email, role: res.data.role }, { email: 'new@campus.test', role: 'STUDENT' });
+  assert.deepEqual({ email: res.data.email, role: res.data.role, memberNo: res.data.memberNo }, { email: 'new@campus.test', role: 'STUDENT', memberNo: '202612345' });
   assert.equal(res.data.password_hash, undefined, '응답에 해시를 노출하지 않음');
   const row = f.db.prepare('SELECT * FROM users WHERE email = ?').get('new@campus.test');
   assert.notEqual(row.password_hash, 'abcd1234');
@@ -17,18 +17,21 @@ test('A01 회원가입: 학생 역할로 생성되고 비밀번호는 해시로 
   assert.ok(login.data.accessToken);
 });
 
-test('A02 회원가입: 담당자 신분 선택 400, 교직원은 소속 필수, 중복 이메일 409, 약한 비밀번호 400', async t => {
+test('A02 회원가입: 담당자 신분 400, 교직원 소속 필수, 학번 9자리·사번 5자리, 중복 이메일·학번 409, 약한 비밀번호 400', async t => {
   const f = await fixture(t);
-  const asManager = await f.request('/api/auth/signup', { method: 'POST', body: { email: 'x@campus.test', name: 'x', password: 'abcd1234', role: 'MANAGER' } });
-  assert.equal(asManager.status, 400);
-  const noDept = await f.request('/api/auth/signup', { method: 'POST', body: { email: 'x@campus.test', name: 'x', password: 'abcd1234', role: 'STAFF' } });
-  assert.equal(noDept.status, 400);
-  const dup = await f.request('/api/auth/signup', { method: 'POST', body: { email: 'student1@campus.test', name: '중복', password: 'abcd1234' } });
+  const signup = body => f.request('/api/auth/signup', { method: 'POST', body: { email: 'x@campus.test', name: 'x', memberNo: '202699999', password: 'abcd1234', ...body } });
+  const before = f.count('SELECT COUNT(*) AS n FROM users');
+  assert.equal((await signup({ role: 'MANAGER' })).status, 400);
+  assert.equal((await signup({ role: 'STAFF', memberNo: '20001' })).status, 400, '교직원 소속 없음');
+  assert.equal((await signup({ memberNo: '12345' })).status, 400, '학생인데 5자리');
+  assert.equal((await signup({ role: 'STAFF', department: '학과', memberNo: '202699999' })).status, 400, '교직원인데 9자리');
+  assert.equal((await signup({ memberNo: undefined })).status, 400, '학번 누락');
+  const dup = await signup({ email: 'student1@campus.test' });
   assert.equal(dup.status, 409);
   assert.equal(dup.data.code, 'EMAIL_TAKEN');
-  const weak = await f.request('/api/auth/signup', { method: 'POST', body: { email: 'y@campus.test', name: 'y', password: 'abcdefgh' } });
-  assert.equal(weak.status, 400);
-  assert.equal(f.count('SELECT COUNT(*) AS n FROM users'), 4, '실패한 가입은 저장되지 않음');
+  assert.equal((await signup({ memberNo: '202600001' })).data.code, 'MEMBER_NO_TAKEN', '이미 가입된 학번');
+  assert.equal((await signup({ password: 'abcdefgh' })).status, 400);
+  assert.equal(f.count('SELECT COUNT(*) AS n FROM users'), before, '실패한 가입은 저장되지 않음');
 });
 
 test('A03 로그인 실패 401, 토큰 없음·위조 토큰 401', async t => {

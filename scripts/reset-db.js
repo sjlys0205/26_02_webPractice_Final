@@ -17,4 +17,4 @@ if (!process.argv.includes('--yes')) {
 if (existsSync(dbPath) && !statSync(dbPath).isFile()) throw new Error('DB_PATH는 파일이어야 합니다.');
 for (const suffix of ['', '-wal', '-shm']) rmSync(dbPath + suffix, { force: true });
 openDb(dbPath).close();
-console.log('초기화 완료: 시드 계정 4개, 강의실 11개. npm run db:demo로 시연 데이터를 넣을 수 있습니다.');
+console.log('초기화 완료: 시드 계정 9개, 강의실 11개. npm run db:demo로 시연 데이터를 넣을 수 있습니다.');

@@ -1,4 +1,4 @@
-# 강의실 예약 관리 시스템 — 설계 (v0.4, 2026-12-08)
+# 강의실 예약 관리 시스템 — 설계 (v0.5, 2026-12-08)
 
 > 보고서 02장(설계)의 초안입니다. ❓ 표시는 확정이 필요한 결정입니다.
 
@@ -45,13 +45,15 @@
 | 이용 시간 제한 | 학생: 같은 날 대기+승인 예약 합계 3시간 이하 / 교직원: 제한 없음 |
 | 예약 가능 기간 | 오늘부터 30일 이내, 아직 시작하지 않은 시간만 |
 | 인원 | 신청 인원 ≤ 강의실 수용 인원 |
+| 이용자 등록 | 세미나실·스터디룸은 신청자를 제외한 이용자(이름 + 학번·사번)를 등록. 등록된 회원과 일치해야 하며, **신청자 포함 수용 인원의 1/2 이상**(올림)이어야 신청 가능. 이용 인원 = 등록 인원 |
+| 회원 번호 | 학생 학번 9자리, 교직원·담당자 사번 5자리. 이름·학번·사번·이메일은 가입 후 본인이 수정 불가(담당 부서 문의) |
 | 자동 거절 안내문 | "이미 예약된 내용이 있습니다. 공식 행사 등으로 이용이 필요한 경우 담당 부서에 문의해주세요." |
 | 시간 기준 | 한국 시간(KST). 서버 OS 시간대와 무관하게 코드에서 KST로 계산 |
 
 ## 4. 데이터 모델 (ERD)
 
 ```
-users (id, email UNIQUE, name, role[STUDENT|STAFF|MANAGER], department, status[PENDING|ACTIVE|REJECTED],
+users (id, email UNIQUE, name, member_no(학번·사번, 거절 계정 제외 UNIQUE), role[STUDENT|STAFF|MANAGER], department, status[PENDING|ACTIVE|REJECTED],
        reviewed_by FK, reviewed_at, review_reason, salt, password_hash, created_at)
 rooms (id, name UNIQUE, location, room_type[CLASSROOM|SEMINAR|MEETING|STUDY], capacity,
        allow_student, allow_staff, sort_order, is_active, created_at, updated_at)
@@ -60,15 +62,18 @@ reservations (id, room_id FK, user_id FK, date, start_hour, end_hour,
               night_pledge_version, night_pledge_at, cancel_requested_at, created_at, updated_at)
 reservation_history (id, reservation_id FK, actor_id FK, action,
                      from_status, to_status, reason, cause_history_id FK, created_at)
+reservation_members (reservation_id FK, user_id FK, PK 둘 다)   -- 세미나실·스터디룸 이용자(신청자 제외)
 daily_notices (date PK, content, updated_by FK, updated_at)
 violations (id, user_id FK, reservation_id FK, type[SAME_DAY_CANCEL|NO_SHOW|POOR_CLEANUP|OTHER], description,
             status[ACTIVE|VOIDED], recorded_by FK, created_at, voided_by FK, voided_at, void_reason)
+sanctions (id, user_id FK, track[NO_SHOW|GENERAL], level, kind[WARNING|RESTRICTION|PERMANENT], days,
+           start_at, end_at, violation_id FK, status[ACTIVE|LIFTED], lifted_at, lift_reason, created_at)
 ```
 
 - **위반 이력은 예약과 별도 테이블**(violations)로 관리: 한 예약에 여러 유형의 위반이 붙을 수 있고, 제재 판단(누적)의 근거가 되며, 잘못 입력한 위반은 삭제 대신 철회(VOIDED)해 기록을 남김
 - 같은 예약·같은 유형의 유효 위반은 1건만 (부분 UNIQUE 인덱스가 최종 방어선)
 
-- `title`(2~30자)은 대시보드에 **공개 표시**되는 이용 명칭 (예: "연구세미나2"). 신청자 이름은 공개하지 않음
+- `title`(2~30자)은 대시보드에 **공개 표시**되는 이용 목적 (예: "연구세미나2"). 신청자 이름은 공개하지 않음
 - `category`: CLASS(수업)·SEMINAR(세미나)·STUDY(스터디)·MEETING(회의)·EVENT(행사)·ETC → 대시보드 블록 색상
 - 강의실 속성: 강의실 명(`name`), 위치(`location`), 구분(`room_type`: 강의실·세미나실·회의실·스터디룸), 학생 수용 인원(`capacity`), 대여 가능 대상(`allow_student`·`allow_staff`, 최소 1개)
 - 대시보드 상단 그룹 헤더는 `위치(구분)`
@@ -77,7 +82,7 @@ violations (id, user_id FK, reservation_id FK, type[SAME_DAY_CANCEL|NO_SHOW|POOR
 
 - 상단 2단 헤더: `건물(유형)` 그룹 → 그 아래 강의실 이름
 - 왼쪽 행: 1교시(09:00~09:50) … 10교시(18:00~18:50), 이후 야간 19:00~22:00 (1시간 = 1교시)
-- 승인된 예약만 블록으로 표시, 여러 교시에 걸치면 세로로 합쳐서 표시, 블록에 이용 명칭 + 구분/인원 라벨, 구분별 색상
+- 승인된 예약만 블록으로 표시, 여러 교시에 걸치면 세로로 합쳐서 표시, 블록에 목적 + 구분/인원 라벨, 구분별 색상
 - 하단 "이 날의 알림": 담당자가 날짜별로 작성, 누구나 조회
 - 상단 날짜 선택(이전/다음 날, 요일 표시), 로그인 없이 조회
 
@@ -119,13 +124,25 @@ violations (id, user_id FK, reservation_id FK, type[SAME_DAY_CANCEL|NO_SHOW|POOR
 
 - 입력·철회: 담당자만. 철회는 사유 필수, 기록은 남고 제재 집계에서만 제외
 - 이용자: 마이페이지에서 본인 위반 이력과 **제재 적용 여부** 확인 (다른 이용자 이력은 비공개)
-- 제재 기준: 추후 적용 예정. `rules.js`의 `sanctionFor()`가 유효 위반 목록으로 제재 여부를 판단하도록 자리만 마련 (현재는 항상 "적용 중인 제재 없음")
+### 제재 기준 (`rules.js`의 `SANCTION_TRACKS`, `sanction-service.js`)
+
+| 누적 구분 | 1회 | 2회 | 3회 | 4회 | 5회 | 6회 |
+|---|---|---|---|---|---|---|
+| 노쇼 (별도 누적) | 경고 | 30일 예약 제한 | 90일 예약 제한 | 영구 이용정지 | | |
+| 노쇼 외 (당일 취소·정리 미흡·기타 **통합** 누적) | 경고 | 7일 | 14일 | 30일 | 180일 | 영구 이용정지 |
+
+- 위반이 기록되는 **같은 트랜잭션**에서 해당 구분의 유효(철회되지 않은) 위반 수를 세어 그 단계의 제재를 저장
+- 제재 기간은 **제재가 적용된 시점부터** 계산 (예: 12-10 12:10 적용 7일 → 12-17 12:10까지)
+- 예약 제한·영구 정지 적용 시 제한 기간(시작일~종료일, 영구 정지는 전체) 안의 아직 시작하지 않은 예약을 취소: 승인 대기 → 거절, 승인·취소 요청 → 승인 취소 (+ `SANCTION` 이력)
+- 제한 중 신청·수정 → 403 `RESERVATION_RESTRICTED`(종료 일시 안내), 영구 정지 → 403 `ACCOUNT_SUSPENDED` "강의실 이용 규정에 따라 이용이 제한되었습니다. 담당 부서에 문의하시기 바랍니다."
+- 위반을 철회하면 줄어든 누적 횟수보다 높은 단계의 제재를 해제(LIFTED). 이미 취소된 예약은 되살리지 않음
 
 ## 5-2. 마이페이지
 
-- 계정 정보 확인(이메일·신분·소속), 이름·소속 변경 (이메일·신분은 변경 불가: 신분은 담당자만)
+- 계정 정보 확인(이메일·이름·학번/사번·신분·소속), 소속만 변경. 하단 안내: "(이메일, 이름, 학번, 사번 수정이 필요한 경우 담당 부서에 문의하시기 바랍니다.)"
+- 신분 변경은 담당자만, 학번(9자리)↔사번(5자리) 형식이 달라 새 번호를 함께 입력
 - 비밀번호 변경: 현재 비밀번호 확인 필수, 새 비밀번호 규칙(영문+숫자 8~64자)
-- 위반 이력·제재 적용 여부
+- 위반 이력, 제재 적용 여부·구분별 누적 횟수·다음 단계, 제재 이력, 제재 기준
 
 ## 6. 행동별 실행 주체와 조건 (서버 검사 순서: 인증 → 권한 → 상태·조건 → 저장)
 
@@ -162,10 +179,10 @@ violations (id, user_id FK, reservation_id FK, type[SAME_DAY_CANCEL|NO_SHOW|POOR
 | GET | /api/policies | 공개 | 운영 정책·야간 서약서 본문 |
 | GET | /api/dashboard?date= | **공개** | 강의실 × 시간 이용 현황 (개인정보 없음) |
 | GET | /api/rooms | 공개 | 운영 중인 강의실 |
-| POST | /api/auth/signup | 공개 | 회원가입 (학생 즉시 활성, 교직원은 승인 대기) |
+| POST | /api/auth/signup | 공개 | 회원가입 {email, name, memberNo, password, role, department} (학생 즉시 활성, 교직원은 승인 대기) |
 | POST | /api/auth/login | 공개 | JWT 발급 |
 | GET | /api/me | 로그인 | 내 정보 |
-| POST | /api/reservations | STUDENT·STAFF | 신청 |
+| POST | /api/reservations | STUDENT·STAFF | 신청 (세미나실·스터디룸은 companions [{name, memberNo}], 제재 중 403) |
 | GET | /api/reservations/mine | 로그인 | 내 예약 |
 | GET | /api/reservations?status=&date= | MANAGER | 전체·대기 목록 |
 | GET | /api/reservations/:id | 본인·MANAGER | 상세 |
@@ -178,9 +195,9 @@ violations (id, user_id FK, reservation_id FK, type[SAME_DAY_CANCEL|NO_SHOW|POOR
 | GET | /api/manage/violations?status=&userId= | MANAGER | 위반 이력 목록 |
 | GET | /api/manage/users/:id/violations | MANAGER | 회원별 위반·제재 |
 | POST | /api/violations/:id/void | MANAGER | 위반 철회 {reason} |
-| PATCH | /api/me | 로그인 | 마이페이지: 이름·소속 변경 |
+| PATCH | /api/me | 로그인 | 마이페이지: 소속 변경 (이름·학번·사번·이메일 변경 불가) |
 | POST | /api/me/password | 로그인 | 마이페이지: 비밀번호 변경 |
-| GET | /api/me/violations | 로그인 | 마이페이지: 내 위반 이력·제재 적용 여부 |
+| GET | /api/me/violations | 로그인 | 마이페이지: 내 위반 이력·제재 현황(적용 여부·누적·이력) |
 | POST | /api/reservations/:id/approve | MANAGER | 승인 + 자동 거절 |
 | POST | /api/reservations/:id/reject | MANAGER | 거절(사유) |
 | GET | /api/reservations/:id/history | 본인·MANAGER | 변경 이력 |
@@ -191,7 +208,7 @@ violations (id, user_id FK, reservation_id FK, type[SAME_DAY_CANCEL|NO_SHOW|POOR
 | DELETE | /api/rooms/:id | MANAGER | 삭제 (예약 기록 없을 때만) |
 | GET | /api/manage/users?status= | MANAGER | 회원 목록·승인 대기 목록 |
 | POST | /api/users/:id/approve, /reject | MANAGER | 교직원 가입 승인·거절(사유) |
-| PATCH | /api/users/:id/role | MANAGER | 신분 변경 (STUDENT↔STAFF) |
+| PATCH | /api/users/:id/role | MANAGER | 신분 변경 {role, memberNo} (STUDENT↔STAFF, 새 학번·사번) |
 
 ## 8. 자동화 테스트 계획 (안내문 5쪽 표와 대응)
 

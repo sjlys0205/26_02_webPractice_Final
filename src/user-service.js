@@ -42,7 +42,7 @@ export function createUserService(repo, now = () => new Date()) {
      * 교직원 → 학생으로 바꿀 때, 학생이 예약할 수 없는 강의실에 예정된 예약이 있으면 거절합니다.
      * (이미 받은 예약이 새 신분의 규칙과 어긋난 채 남지 않도록)
      */
-    changeRole(actor, id, role) {
+    changeRole(actor, id, role, memberNo) {
       return tx(() => {
         const user = target(actor, id);
         if (user.status !== 'ACTIVE') throw invalidState('활성 계정만 신분을 변경할 수 있습니다.');
@@ -54,7 +54,8 @@ export function createUserService(repo, now = () => new Date()) {
             throw conflict('ROLE_CONFLICT', `학생이 예약할 수 없는 강의실에 예정된 예약 ${blocked.length}건이 있어 학생으로 변경할 수 없습니다.`);
           }
         }
-        return repo.setUserRole(id, role);
+        if (repo.userByMemberNo(memberNo, id)) throw conflict('MEMBER_NO_TAKEN', '이미 다른 회원이 사용 중인 학번·사번입니다.');
+        return repo.setUserRole(id, role, memberNo);
       });
     },
   };

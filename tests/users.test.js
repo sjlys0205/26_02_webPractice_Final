@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture } from './helpers.js';
 
-const staffSignup = { email: 'prof@campus.test', name: '최교수', password: 'abcd1234', role: 'STAFF', department: '컴퓨터공학과' };
+const staffSignup = { email: 'prof@campus.test', name: '최교수', memberNo: '20001', password: 'abcd1234', role: 'STAFF', department: '컴퓨터공학과' };
 
 async function signupStaff(f) {
   const res = await f.request('/api/auth/signup', { method: 'POST', body: staffSignup });
@@ -71,7 +71,7 @@ test('U08 거절된 이메일로 학생 재가입도 가능', async t => {
   const f = await fixture(t);
   const user = await signupStaff(f);
   await f.request(`/api/users/${user.id}/reject`, { token: f.tokens.manager, method: 'POST', body: { reason: '교직원 아님' } });
-  const again = await f.request('/api/auth/signup', { method: 'POST', body: { email: staffSignup.email, name: '최학생', password: 'retry1234' } });
+  const again = await f.request('/api/auth/signup', { method: 'POST', body: { email: staffSignup.email, name: '최학생', memberNo: '202611111', password: 'retry1234' } });
   assert.deepEqual([again.data.role, again.data.status], ['STUDENT', 'ACTIVE']);
   assert.equal((await loginAs(f, 'retry1234')).status, 200);
 });
@@ -82,25 +82,29 @@ test('U04 권한: 학생·교직원은 회원 승인·신분 변경 403, 중복 
   assert.equal((await f.request(`/api/users/${user.id}/approve`, { token: f.tokens.student1, method: 'POST' })).status, 403);
   assert.equal((await f.request(`/api/users/${user.id}/approve`, { token: f.tokens.staff, method: 'POST' })).status, 403);
   assert.equal((await f.request('/api/manage/users', { token: f.tokens.student1 })).status, 403);
-  assert.equal((await f.request('/api/users/3/role', { token: f.tokens.student1, method: 'PATCH', body: { role: 'STAFF' } })).status, 403, '학생이 스스로 교직원으로 변경 불가');
+  assert.equal((await f.request('/api/users/3/role', { token: f.tokens.student1, method: 'PATCH', body: { role: 'STAFF', memberNo: '20002' } })).status, 403, '학생이 스스로 교직원으로 변경 불가');
   assert.equal((await f.request(`/api/users/${user.id}/approve`, { token: f.tokens.manager, method: 'POST' })).status, 200);
   assert.equal((await f.request(`/api/users/${user.id}/approve`, { token: f.tokens.manager, method: 'POST' })).status, 409);
-  assert.equal((await f.request('/api/users/1/role', { token: f.tokens.manager, method: 'PATCH', body: { role: 'STUDENT' } })).status, 403);
+  assert.equal((await f.request('/api/users/1/role', { token: f.tokens.manager, method: 'PATCH', body: { role: 'STUDENT', memberNo: '202611112' } })).status, 403);
   assert.equal(f.db.prepare("SELECT role FROM users WHERE id = 3").get().role, 'STUDENT');
 });
 
 test('U05 신분 변경: 담당자가 학생→교직원으로 바꾸면 즉시 교직원 규칙 적용', async t => {
   const f = await fixture(t);
   assert.equal((await f.apply('student1', { startHour: 9, endHour: 14 })).data.code, 'HOURS_LIMIT_EXCEEDED');
-  const res = await f.request('/api/users/3/role', { token: f.tokens.manager, method: 'PATCH', body: { role: 'STAFF' } });
-  assert.equal(res.data.role, 'STAFF');
+  const role = body => f.request('/api/users/3/role', { token: f.tokens.manager, method: 'PATCH', body });
+  assert.equal((await role({ role: 'STAFF' })).status, 400, '새 사번 필수');
+  assert.equal((await role({ role: 'STAFF', memberNo: '202600001' })).status, 400, '교직원은 사번 5자리');
+  assert.equal((await role({ role: 'STAFF', memberNo: '10001' })).data.code, 'MEMBER_NO_TAKEN', '다른 회원의 사번');
+  const res = await role({ role: 'STAFF', memberNo: '20002' });
+  assert.deepEqual([res.data.role, res.data.memberNo], ['STAFF', '20002']);
   assert.equal((await f.apply('student1', { startHour: 9, endHour: 14 })).status, 201, '같은 토큰이라도 역할은 DB에서 다시 읽음');
 });
 
 test('U06 신분 변경: 교직원 전용 강의실에 예정 예약이 있으면 학생으로 변경 불가 409', async t => {
   const f = await fixture(t);
   await f.apply('staff', { roomId: 10 });
-  const res = await f.request('/api/users/2/role', { token: f.tokens.manager, method: 'PATCH', body: { role: 'STUDENT' } });
+  const res = await f.request('/api/users/2/role', { token: f.tokens.manager, method: 'PATCH', body: { role: 'STUDENT', memberNo: '202611113' } });
   assert.equal(res.status, 409);
   assert.equal(res.data.code, 'ROLE_CONFLICT');
   assert.equal(f.db.prepare('SELECT role FROM users WHERE id = 2').get().role, 'STAFF');

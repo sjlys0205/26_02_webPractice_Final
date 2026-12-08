@@ -7,11 +7,11 @@ const NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
 const ROOM_SELECT = `SELECT id, name, location, room_type AS roomType, capacity, allow_student AS allowStudent, allow_staff AS allowStaff,
   sort_order AS sortOrder, is_active AS isActive, created_at AS createdAt, updated_at AS updatedAt FROM rooms`;
 
-const USER_SELECT = `SELECT u.id, u.email, u.name, u.role, u.department, u.status, u.review_reason AS reviewReason,
+const USER_SELECT = `SELECT u.id, u.email, u.name, u.member_no AS memberNo, u.role, u.department, u.status, u.review_reason AS reviewReason,
   u.reviewed_at AS reviewedAt, r.name AS reviewedBy, u.created_at AS createdAt FROM users u LEFT JOIN users r ON r.id = u.reviewed_by`;
 
 const RESERVATION_SELECT = `SELECT r.id, r.room_id AS roomId, rm.name AS roomName, rm.location, rm.room_type AS roomType, rm.allow_student AS roomAllowStudent, rm.allow_staff AS roomAllowStaff,
-  r.user_id AS userId, u.name AS userName, u.role AS userRole,
+  r.user_id AS userId, u.name AS userName, u.member_no AS userMemberNo, u.role AS userRole,
   r.date, r.start_hour AS startHour, r.end_hour AS endHour, r.title, r.category, r.headcount,
   r.status, r.reject_reason AS rejectReason, r.night_pledge_version AS nightPledgeVersion, r.night_pledge_at AS nightPledgeAt, r.cancel_requested_at AS cancelRequestedAt,
   r.created_at AS createdAt, r.updated_at AS updatedAt
@@ -25,12 +25,15 @@ const sqlIn = statuses => statuses.map(st => `'${st}'`).join(',');
 const USER_ACTIVE = sqlIn(ACTIVE_FOR_USER);
 const UPCOMING = sqlIn(['PENDING', 'APPROVED', 'CANCEL_REQUESTED']);
 
-const VIOLATION_SELECT = `SELECT v.id, v.user_id AS userId, u.name AS userName, u.email AS userEmail, v.reservation_id AS reservationId,
+const VIOLATION_SELECT = `SELECT v.id, v.user_id AS userId, u.name AS userName, u.email AS userEmail, u.member_no AS userMemberNo, v.reservation_id AS reservationId,
   r.date, r.start_hour AS startHour, r.end_hour AS endHour, r.title, rm.name AS roomName, r.status AS reservationStatus,
   v.type, v.description, v.status, v.created_at AS createdAt, rb.name AS recordedBy,
   v.voided_at AS voidedAt, vb.name AS voidedBy, v.void_reason AS voidReason
   FROM violations v JOIN users u ON u.id = v.user_id JOIN reservations r ON r.id = v.reservation_id JOIN rooms rm ON rm.id = r.room_id
   JOIN users rb ON rb.id = v.recorded_by LEFT JOIN users vb ON vb.id = v.voided_by`;
+
+const SANCTION_SELECT = `SELECT s.id, s.user_id AS userId, s.track, s.level, s.kind, s.days, s.start_at AS startAt, s.end_at AS endAt,
+  s.violation_id AS violationId, s.status, s.lifted_at AS liftedAt, s.lift_reason AS liftReason, s.created_at AS createdAt FROM sanctions s`;
 
 const toRoom = row => row && { ...row, isActive: row.isActive === 1, allowStudent: row.allowStudent === 1, allowStaff: row.allowStaff === 1 };
 
@@ -113,6 +116,21 @@ export function createRepository(db) {
       return db.prepare(`${RESERVATION_SELECT} WHERE r.date = ? AND r.status IN ('APPROVED','CANCEL_REQUESTED') ORDER BY r.room_id, r.start_hour`).all(date);
     },
 
+    // ── 세미나실·스터디룸 함께 이용하는 사람 ─────────────────────
+    members(reservationId) {
+      return db.prepare(`SELECT u.id AS userId, u.name, u.member_no AS memberNo FROM reservation_members m
+        JOIN users u ON u.id = m.user_id WHERE m.reservation_id = ? ORDER BY u.name`).all(reservationId);
+    },
+    setMembers(reservationId, userIds) {
+      db.prepare('DELETE FROM reservation_members WHERE reservation_id = ?').run(reservationId);
+      const insert = db.prepare('INSERT INTO reservation_members (reservation_id, user_id) VALUES (?, ?)');
+      for (const userId of userIds) insert.run(reservationId, userId);
+    },
+    /** 이름 + 학번·사번이 모두 일치하는 활성 회원 */
+    userByMember(name, memberNo) {
+      return db.prepare("SELECT id, name, member_no AS memberNo, role FROM users WHERE name = ? AND member_no = ? AND status = 'ACTIVE'").get(name, memberNo);
+    },
+
     // ── 예약 변경 ───────────────────────────────────────────
     insertReservation({ roomId, userId, date, startHour, endHour, title, category, headcount, nightPledgeVersion, nightPledgeAt }) {
       const result = db.prepare(`INSERT INTO reservations
@@ -156,12 +174,16 @@ export function createRepository(db) {
         ? db.prepare(`${USER_SELECT} WHERE u.status = ? ORDER BY u.created_at, u.id`).all(status)
         : db.prepare(`${USER_SELECT} ORDER BY u.role DESC, u.id`).all();
     },
+    /** 다른 회원(거절 계정 제외)이 쓰는 학번·사번인가 */
+    userByMemberNo(memberNo, exceptId = 0) {
+      return db.prepare("SELECT id FROM users WHERE member_no = ? AND status <> 'REJECTED' AND id <> ?").get(memberNo, exceptId);
+    },
     reviewUser(id, status, reviewerId, reason = null) {
       db.prepare(`UPDATE users SET status = ?, reviewed_by = ?, reviewed_at = ${NOW}, review_reason = ? WHERE id = ?`).run(status, reviewerId, reason, id);
       return db.prepare(`${USER_SELECT} WHERE u.id = ?`).get(id);
     },
-    setUserRole(id, role) {
-      db.prepare('UPDATE users SET role = ? WHERE id = ?').run(role, id);
+    setUserRole(id, role, memberNo) {
+      db.prepare('UPDATE users SET role = ?, member_no = ? WHERE id = ?').run(role, memberNo, id);
       return db.prepare(`${USER_SELECT} WHERE u.id = ?`).get(id);
     },
 
@@ -184,6 +206,25 @@ export function createRepository(db) {
     voidViolation(id, actorId, reason) {
       db.prepare(`UPDATE violations SET status = 'VOIDED', voided_by = ?, voided_at = ${NOW}, void_reason = ? WHERE id = ?`).run(actorId, reason, id);
       return db.prepare(`${VIOLATION_SELECT} WHERE v.id = ?`).get(id);
+    },
+
+    /** 누적 구분별 유효 위반 수 (NO_SHOW: 노쇼, GENERAL: 노쇼 외 통합) */
+    activeViolationCount(userId, track) {
+      const condition = track === 'NO_SHOW' ? "type = 'NO_SHOW'" : "type <> 'NO_SHOW'";
+      return db.prepare(`SELECT COUNT(*) AS n FROM violations WHERE user_id = ? AND status = 'ACTIVE' AND ${condition}`).get(userId).n;
+    },
+
+    // ── 제재 ───────────────────────────────────────────────
+    insertSanction({ userId, track, level, kind, days = null, startAt, endAt = null, violationId }) {
+      const result = db.prepare(`INSERT INTO sanctions (user_id, track, level, kind, days, start_at, end_at, violation_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(userId, track, level, kind, days, startAt, endAt, violationId);
+      return db.prepare(`${SANCTION_SELECT} WHERE s.id = ?`).get(Number(result.lastInsertRowid));
+    },
+    sanctions(userId) {
+      return db.prepare(`${SANCTION_SELECT} WHERE s.user_id = ? ORDER BY s.id DESC`).all(userId);
+    },
+    liftSanction(id, reason) {
+      db.prepare(`UPDATE sanctions SET status = 'LIFTED', lifted_at = ${NOW}, lift_reason = ? WHERE id = ?`).run(reason, id);
     },
 
     // ── 이 날의 알림 ────────────────────────────────────────

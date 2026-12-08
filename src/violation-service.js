@@ -6,9 +6,11 @@
 //   POOR_CLEANUP     실제 이용이 시작된 승인 예약 (사용 후 정리 미흡)
 //   OTHER            승인된 적이 있는 예약, 내용 필수
 // 잘못 입력한 위반은 삭제하지 않고 철회(VOIDED)합니다. 제재 계산에서는 철회된 위반을 제외합니다.
+// 위반을 기록하면 같은 트랜잭션에서 누적 횟수에 따른 제재(sanction-service.js)를 적용합니다.
 import { AppError, conflict, forbidden, invalidState, missing } from './errors.js';
 import { inTransaction } from './transaction.js';
-import { sanctionFor, VIOLATION_TYPES } from './rules.js';
+import { VIOLATION_TYPES } from './rules.js';
+import { applySanction, liftAfterVoid, sanctionStatus } from './sanction-service.js';
 import { hasStarted, kstParts } from './time.js';
 
 const notApplicable = message => conflict('VIOLATION_NOT_APPLICABLE', message);
@@ -38,7 +40,9 @@ export function recordViolation(repo, now, actor, reservation, type, description
   if (repo.activeViolation(reservation.id, type)) {
     throw conflict('DUPLICATE_VIOLATION', `이 예약에는 이미 '${VIOLATION_TYPES[type]}' 위반이 기록되어 있습니다.`);
   }
-  return repo.insertViolation({ userId: reservation.userId, reservationId: reservation.id, type, description, recordedBy: actor.id });
+  const violation = repo.insertViolation({ userId: reservation.userId, reservationId: reservation.id, type, description, recordedBy: actor.id });
+  const { sanction, cancelled } = applySanction(repo, now, actor, violation);
+  return { ...violation, sanction, cancelledReservations: cancelled };
 }
 
 export function createViolationService(repo, now = () => new Date()) {
@@ -61,14 +65,15 @@ export function createViolationService(repo, now = () => new Date()) {
         const violation = repo.violation(id);
         if (!violation) throw missing('위반 기록');
         if (violation.status !== 'ACTIVE') throw invalidState('이미 철회된 위반 기록입니다.');
-        return repo.voidViolation(id, actor.id, reason);
+        const voided = repo.voidViolation(id, actor.id, reason);
+        return { ...voided, liftedSanctions: liftAfterVoid(repo, voided) };
       });
     },
 
     /** 마이페이지·회원 관리: 위반 이력 + 제재 적용 여부 */
     summary(userId) {
       const violations = repo.violations({ userId });
-      return { violations, sanction: sanctionFor(violations.filter(v => v.status === 'ACTIVE')) };
+      return { violations, sanction: sanctionStatus(repo, now, userId) };
     },
   };
 }

@@ -2,7 +2,7 @@
 // 업무 규칙(운영 시간·중복·권한 등)은 서비스 계층에서 DB 상태와 함께 검사합니다.
 import { bad } from './errors.js';
 import { isValidDate } from './time.js';
-import { CATEGORIES, ROOM_TYPES } from './rules.js';
+import { CATEGORIES, MEMBER_NO, ROOM_TYPES } from './rules.js';
 
 const length = value => [...value].length; // 이모지 등도 1자로 계산
 
@@ -45,7 +45,26 @@ export function date(value, label = '날짜') {
   return value;
 }
 
-const RESERVATION_KEYS = ['roomId', 'date', 'startHour', 'endHour', 'title', 'category', 'headcount', 'nightPledge'];
+const RESERVATION_KEYS = ['roomId', 'date', 'startHour', 'endHour', 'title', 'category', 'headcount', 'nightPledge', 'companions'];
+
+/** 학번(학생 9자리)·사번(교직원 5자리) 형식 */
+export function memberNo(value, role) {
+  const rule = MEMBER_NO[role];
+  if (typeof value !== 'string' || !rule.pattern.test(value.trim())) throw bad(`${rule.label}은(는) 숫자 ${rule.digits}자리로 입력하세요.`);
+  return value.trim();
+}
+
+/** 함께 이용하는 사람 [{ name, memberNo }] — 학번(9자리) 또는 사번(5자리) */
+function companions(value) {
+  if (!Array.isArray(value)) throw bad('이용자 목록은 배열이어야 합니다.');
+  if (value.length > 100) throw bad('이용자는 100명까지 등록할 수 있습니다.');
+  return value.map((item, i) => {
+    onlyKeys(item, ['name', 'memberNo'], ['name', 'memberNo']);
+    const no = typeof item.memberNo === 'string' ? item.memberNo.trim() : '';
+    if (!/^(\d{9}|\d{5})$/.test(no)) throw bad(`${i + 1}번째 이용자의 학번(9자리) 또는 사번(5자리)을 확인하세요.`);
+    return { name: text(item.name, `${i + 1}번째 이용자 이름`, 1, 30), memberNo: no };
+  });
+}
 const RESERVATION_REQUIRED = ['roomId', 'date', 'startHour', 'endHour', 'title', 'category', 'headcount'];
 
 /** 예약 신청(partial=false)·수정(partial=true) 본문 → 정규화된 객체 */
@@ -57,7 +76,7 @@ export function reservationInput(body, { partial = false } = {}) {
   if (body.date !== undefined) out.date = date(body.date);
   if (body.startHour !== undefined) out.startHour = integer(body.startHour, '시작 시각', 0, 23);
   if (body.endHour !== undefined) out.endHour = integer(body.endHour, '종료 시각', 1, 24);
-  if (body.title !== undefined) out.title = text(body.title, '이용 명칭', 2, 30);
+  if (body.title !== undefined) out.title = text(body.title, '목적', 2, 30);
   if (body.category !== undefined) {
     if (!Object.hasOwn(CATEGORIES, body.category)) throw bad(`구분은 ${Object.keys(CATEGORIES).join(', ')} 중 하나여야 합니다.`);
     out.category = body.category;
@@ -67,6 +86,7 @@ export function reservationInput(body, { partial = false } = {}) {
     if (typeof body.nightPledge !== 'boolean') throw bad('야간 서약 동의 여부는 true/false여야 합니다.');
     out.nightPledge = body.nightPledge;
   }
+  if (body.companions !== undefined) out.companions = companions(body.companions);
   return out;
 }
 

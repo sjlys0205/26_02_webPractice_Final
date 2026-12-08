@@ -17,7 +17,7 @@ createApp({
       dashDate: '',
       noticeDraft: '',
       authMode: 'login',
-      authForm: { email: '', name: '', password: '', role: 'STUDENT', department: '' },
+      authForm: { email: '', name: '', memberNo: '', password: '', role: 'STUDENT', department: '' },
       form: this.blankForm(),
       editingId: null,
       showPledge: false,
@@ -30,7 +30,8 @@ createApp({
       roomForm: { id: null, name: '', location: '', roomType: 'CLASSROOM', capacity: 30, allowStudent: true, allowStaff: true, sortOrder: 0 },
       allUsers: [],
       pendingUserCount: 0,
-      profileForm: { name: '', department: '' },
+      profileForm: { department: '' },
+      mySanction: null,
       passwordForm: { currentPassword: '', newPassword: '', confirm: '' },
       myViolations: null,
       allViolations: [],
@@ -51,6 +52,9 @@ createApp({
     reservableRooms() { return this.rooms.filter(r => this.allowedFor(r)); },
     pendingUsers() { return this.allUsers.filter(u => u.status === 'PENDING'); },
     selectedRoom() { return this.rooms.find(r => r.id === this.form.roomId); },
+    /** 세미나실·스터디룸은 함께 이용하는 사람을 등록 (신청자 포함 수용 인원의 1/2 이상) */
+    needsMembers() { return !!this.selectedRoom && this.policies.memberRoomTypes.includes(this.selectedRoom.roomType); },
+    requiredMembers() { return this.selectedRoom ? Math.ceil(this.selectedRoom.capacity / 2) : 0; },
     startHours() { return range(this.policies.openHour, this.policies.nightEndHour); },
     endHours() { return range(this.form.startHour + 1, this.policies.nightEndHour + 1); },
     needsPledge() { return this.form.endHour > this.policies.dayEndHour; },
@@ -85,7 +89,7 @@ createApp({
 
   methods: {
     blankForm() {
-      return { roomId: '', date: this.policies?.today || '', startHour: 10, endHour: 11, title: '', category: 'STUDY', headcount: 1, nightPledge: false };
+      return { roomId: '', date: this.policies?.today || '', startHour: 10, endHour: 11, title: '', category: 'STUDY', headcount: 1, nightPledge: false, companions: [] };
     },
     allowedFor(room) {
       if (this.user?.role === 'STUDENT') return room.allowStudent;
@@ -93,6 +97,15 @@ createApp({
       return false;
     },
     targetLabel(room) { return [room.allowStudent && '학생', room.allowStaff && '교직원'].filter(Boolean).join('·'); },
+    memberNoLabel(role) { return role === 'STUDENT' ? '학번' : '사번'; },
+    memberNoDigits(role) { return role === 'STUDENT' ? 9 : 5; },
+    memberNames(r) { return r.members.map(m => `${m.name}(${m.memberNo})`).join(', '); },
+    sanctionText(step) { return step.kind === 'RESTRICTION' ? `${step.days}일 예약 제한` : this.policies.sanctionKinds[step.kind]; },
+    kstTime(iso) { return new Date(new Date(iso).getTime() + 9 * 3600e3).toISOString().slice(0, 16).replace('T', ' '); },
+    async loadMySanction() {
+      this.mySanction = null;
+      if (this.canReserve) { try { this.mySanction = (await this.api('/api/me/violations')).sanction; } catch { /* 안내용이므로 무시 */ } }
+    },
     roleLabel(role) { return { STUDENT: '학생', STAFF: '교직원', MANAGER: '담당자' }[role] || role; },
     periodLabel(hour) { return this.policies.periods?.find(p => p.hour === hour)?.label || ''; },
     notify(text, kind = 'info') { this.flash = { text, kind }; clearTimeout(this.flashTimer); this.flashTimer = setTimeout(() => (this.flash.text = ''), 6000); },
@@ -133,6 +146,7 @@ createApp({
       if (tab === 'violations') this.loadViolations();
       if (tab === 'mypage') this.loadMyPage();
       if (tab === 'apply' && !this.editingId) this.loadRooms();
+      if (tab === 'apply') this.loadMySanction();
     },
 
     // ── 인증 ──
@@ -142,7 +156,7 @@ createApp({
         this.token = result.accessToken;
         sessionStorage.setItem(TOKEN_KEY, this.token);
         this.user = result.user;
-        this.authForm = { email: '', name: '', password: '', role: 'STUDENT', department: '' };
+        this.authForm = { email: '', name: '', memberNo: '', password: '', role: 'STUDENT', department: '' };
         if (this.isManager) { this.refreshPendingCount(); this.loadUsers(); }
         this.go('dashboard');
       }, '로그인했습니다.');
@@ -195,7 +209,9 @@ createApp({
     resetForm() { this.form = this.blankForm(); this.editingId = null; },
     async submitReservation() {
       if (this.needsPledge && !this.form.nightPledge) { this.showPledge = true; return; }
-      const body = { ...this.form, title: this.form.title.trim() };
+      const { companions, ...rest } = this.form;
+      const body = { ...rest, title: this.form.title.trim() };
+      if (this.needsMembers) { body.companions = companions; body.headcount = companions.length + 1; }
       await this.run(async () => {
         if (this.editingId) await this.api(`/api/reservations/${this.editingId}`, { method: 'PATCH', body });
         else await this.api('/api/reservations', { method: 'POST', body });
@@ -207,7 +223,8 @@ createApp({
     },
     startEdit(r) {
       this.editingId = r.id;
-      this.form = { roomId: r.roomId, date: r.date, startHour: r.startHour, endHour: r.endHour, title: r.title, category: r.category, headcount: r.headcount, nightPledge: !!r.nightPledgeVersion };
+      this.form = { roomId: r.roomId, date: r.date, startHour: r.startHour, endHour: r.endHour, title: r.title, category: r.category, headcount: r.headcount, nightPledge: !!r.nightPledgeVersion,
+        companions: (r.members || []).map(m => ({ name: m.name, memberNo: m.memberNo })) };
       this.tab = 'apply';
     },
 
@@ -314,7 +331,7 @@ createApp({
 
     // ── 마이페이지 ──
     async loadMyPage() {
-      this.profileForm = { name: this.user.name, department: this.user.department || '' };
+      this.profileForm = { department: this.user.department || '' };
       this.passwordForm = { currentPassword: '', newPassword: '', confirm: '' };
       this.myViolations = null;
       if (this.canReserve) {
@@ -323,7 +340,7 @@ createApp({
     },
     async saveProfile() {
       await this.run(async () => {
-        this.user = await this.api('/api/me', { method: 'PATCH', body: { name: this.profileForm.name, department: this.profileForm.department } });
+        this.user = await this.api('/api/me', { method: 'PATCH', body: { department: this.profileForm.department } });
       }, '계정 정보를 저장했습니다.');
     },
     async savePassword() {
@@ -396,9 +413,12 @@ createApp({
       }, '가입을 거절했습니다.');
     },
     async changeRole(u, role) {
-      if (!confirm(`${u.name} 님의 신분을 ${this.roleLabel(role)}(으)로 변경할까요?`)) return;
+      const label = this.memberNoLabel(role), digits = this.memberNoDigits(role);
+      const memberNo = prompt(`${u.name} 님의 신분을 ${this.roleLabel(role)}(으)로 변경합니다.
+새 ${label}(${digits}자리)을 입력하세요.`);
+      if (memberNo === null) return;
       await this.run(async () => {
-        await this.api(`/api/users/${u.id}/role`, { method: 'PATCH', body: { role } });
+        await this.api(`/api/users/${u.id}/role`, { method: 'PATCH', body: { role, memberNo: memberNo.trim() } });
         await this.loadUsers();
       }, '신분을 변경했습니다.');
     },

@@ -9,7 +9,7 @@ import { hashPassword } from './password.js';
 export const defaultDbPath = fileURLToPath(new URL('../data/app.sqlite', import.meta.url));
 export const DEV_SEED_PASSWORD = 'Campus123!';
 // 스키마가 바뀌면 올립니다. 예전 DB 파일이면 초기화를 안내합니다.
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 const NOW = "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))";
 
@@ -20,7 +20,8 @@ PRAGMA busy_timeout = 5000;
 CREATE TABLE IF NOT EXISTS users (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   email         TEXT NOT NULL UNIQUE,
-  name          TEXT NOT NULL,
+  name          TEXT NOT NULL,                          -- 가입 시 입력, 이후 본인 수정 불가
+  member_no     TEXT NOT NULL,                          -- 학번(학생 9자리)·사번(교직원·담당자 5자리), 수정 불가
   role          TEXT NOT NULL CHECK (role IN ('STUDENT','STAFF','MANAGER')),
   department    TEXT,                                   -- 소속(교직원 가입 심사용)
   status        TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('PENDING','ACTIVE','REJECTED')),
@@ -31,6 +32,9 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT NOT NULL,
   created_at    TEXT NOT NULL DEFAULT ${NOW}
 );
+
+-- 학번·사번은 한 사람만. 가입 거절된 계정이 가진 번호는 다른 가입을 막지 않습니다.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_users_member_no ON users(member_no) WHERE status <> 'REJECTED';
 
 CREATE TABLE IF NOT EXISTS rooms (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -70,12 +74,19 @@ CREATE TABLE IF NOT EXISTS reservations (
 CREATE INDEX IF NOT EXISTS idx_reservations_room_date ON reservations(room_id, date, status);
 CREATE INDEX IF NOT EXISTS idx_reservations_user_date ON reservations(user_id, date, status);
 
+-- 세미나실·스터디룸 예약의 함께 이용하는 사람(신청자 제외)
+CREATE TABLE IF NOT EXISTS reservation_members (
+  reservation_id INTEGER NOT NULL REFERENCES reservations(id),
+  user_id        INTEGER NOT NULL REFERENCES users(id),
+  PRIMARY KEY (reservation_id, user_id)
+);
+
 CREATE TABLE IF NOT EXISTS reservation_history (
   id               INTEGER PRIMARY KEY AUTOINCREMENT,
   reservation_id   INTEGER NOT NULL REFERENCES reservations(id),
   actor_id         INTEGER NOT NULL REFERENCES users(id),
   action           TEXT NOT NULL CHECK (action IN ('APPLY','UPDATE','CANCEL','APPROVE','REJECT','AUTO_REJECT','ROOM_CLOSED',
-                                                    'CANCEL_REQUEST','CANCEL_APPROVE','CANCEL_DENY','NO_SHOW')),
+                                                    'CANCEL_REQUEST','CANCEL_APPROVE','CANCEL_DENY','NO_SHOW','SANCTION')),
   from_status      TEXT,
   to_status        TEXT NOT NULL,
   reason           TEXT,
@@ -102,6 +113,25 @@ CREATE INDEX IF NOT EXISTS idx_violations_user ON violations(user_id, status);
 -- 최종 방어선: 같은 예약에 같은 유형의 유효한 위반은 한 건만
 CREATE UNIQUE INDEX IF NOT EXISTS uq_violation_active ON violations(reservation_id, type) WHERE status = 'ACTIVE';
 
+-- 제재: 위반이 기록될 때 누적 횟수에 따라 생성. 기간은 생성(적용) 시점부터 계산합니다.
+-- 근거가 된 위반이 철회되어 누적 횟수가 단계보다 작아지면 해제(LIFTED)합니다.
+CREATE TABLE IF NOT EXISTS sanctions (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id      INTEGER NOT NULL REFERENCES users(id),
+  track        TEXT NOT NULL CHECK (track IN ('NO_SHOW','GENERAL')),
+  level        INTEGER NOT NULL CHECK (level > 0),      -- 이 제재를 만든 시점의 누적 횟수
+  kind         TEXT NOT NULL CHECK (kind IN ('WARNING','RESTRICTION','PERMANENT')),
+  days         INTEGER,                                  -- 예약 제한 일수
+  start_at     TEXT NOT NULL,
+  end_at       TEXT,                                     -- 예약 제한 종료 시각(영구·경고는 NULL)
+  violation_id INTEGER NOT NULL REFERENCES violations(id),
+  status       TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE','LIFTED')),
+  lifted_at    TEXT,
+  lift_reason  TEXT,
+  created_at   TEXT NOT NULL DEFAULT ${NOW}
+);
+CREATE INDEX IF NOT EXISTS idx_sanctions_user ON sanctions(user_id, status);
+
 CREATE TABLE IF NOT EXISTS daily_notices (
   date       TEXT PRIMARY KEY,
   content    TEXT NOT NULL,
@@ -124,11 +154,18 @@ BEGIN
 END;
 `;
 
+// [이메일, 이름, 학번·사번, 신분, 소속]
 const SEED_USERS = [
-  ['manager@campus.test', '시설 담당자', 'MANAGER', '시설관리팀'],
-  ['staff@campus.test', '김교수', 'STAFF', '간호학과'],
-  ['student1@campus.test', '이학생', 'STUDENT', null],
-  ['student2@campus.test', '박학생', 'STUDENT', null],
+  ['manager@campus.test', '시설 담당자', '90001', 'MANAGER', '시설관리팀'],
+  ['staff@campus.test', '김교수', '10001', 'STAFF', '간호학과'],
+  ['student1@campus.test', '이학생', '202600001', 'STUDENT', null],
+  ['student2@campus.test', '박학생', '202600002', 'STUDENT', null],
+  // 세미나실·스터디룸 이용자 등록 시연용
+  ['student3@campus.test', '최학생', '202600003', 'STUDENT', null],
+  ['student4@campus.test', '정학생', '202600004', 'STUDENT', null],
+  ['student5@campus.test', '강학생', '202600005', 'STUDENT', null],
+  ['student6@campus.test', '조학생', '202600006', 'STUDENT', null],
+  ['student7@campus.test', '윤학생', '202600007', 'STUDENT', null],
 ];
 
 // [강의실 명, 위치, 구분, 수용 인원, 학생 가능, 교직원 가능, 정렬 순서]
@@ -164,10 +201,10 @@ export function openDb(path = defaultDbPath, { seedPassword = process.env.SEED_P
 function seed(db, password) {
   db.exec('BEGIN IMMEDIATE');
   try {
-    const insertUser = db.prepare('INSERT INTO users (email, name, role, department, salt, password_hash) VALUES (?, ?, ?, ?, ?, ?)');
-    for (const [email, name, role, department] of SEED_USERS) {
+    const insertUser = db.prepare('INSERT INTO users (email, name, member_no, role, department, salt, password_hash) VALUES (?, ?, ?, ?, ?, ?, ?)');
+    for (const [email, name, memberNo, role, department] of SEED_USERS) {
       const { salt, hash } = hashPassword(password);
-      insertUser.run(email, name, role, department, salt, hash);
+      insertUser.run(email, name, memberNo, role, department, salt, hash);
     }
     const insertRoom = db.prepare(`INSERT INTO rooms (name, location, room_type, capacity, allow_student, allow_staff, sort_order)
       VALUES (?, ?, ?, ?, ?, ?, ?)`);

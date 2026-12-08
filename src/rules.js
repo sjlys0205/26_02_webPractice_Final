@@ -53,15 +53,37 @@ export const VIOLATION_TYPES = Object.freeze({
   OTHER: '기타',
 });
 
-/**
- * 누적 위반에 따른 제재 판단. 제재 기준은 추후 정하기로 해서 지금은 "적용 중인 제재 없음"만 반환합니다.
- * 기준이 정해지면 이 함수(와 예약 신청 시 검사)만 바꾸면 됩니다. 입력은 철회되지 않은(ACTIVE) 위반 목록입니다.
- */
-export function sanctionFor(activeViolations) {
-  const counts = Object.fromEntries(Object.keys(VIOLATION_TYPES).map(type => [type, 0]));
-  for (const v of activeViolations) counts[v.type]++;
-  return { applied: false, title: null, until: null, message: '현재 적용 중인 제재가 없습니다.', total: activeViolations.length, counts };
+// ── 제재 기준 ────────────────────────────────────────────────
+// 노쇼는 다른 유형과 별도로 누적하고, 노쇼 이외의 유형(당일 취소·정리 미흡·기타)은 유형과 관계없이 통합해 누적합니다.
+// 누적 횟수(철회되지 않은 위반 수)에 해당하는 단계의 제재를 위반이 기록된 시점부터 적용합니다.
+// 마지막 단계를 넘는 횟수는 마지막 단계(영구 이용정지)를 적용합니다.
+const WARNING = { kind: 'WARNING' };
+const restrict = days => ({ kind: 'RESTRICTION', days });
+const PERMANENT = { kind: 'PERMANENT' };
+
+export const SANCTION_TRACKS = Object.freeze({
+  NO_SHOW: { label: '노쇼', ladder: [WARNING, restrict(30), restrict(90), PERMANENT] },
+  GENERAL: { label: '노쇼 외 위반(통합)', ladder: [WARNING, restrict(7), restrict(14), restrict(30), restrict(180), PERMANENT] },
+});
+export const SANCTION_KINDS = Object.freeze({ WARNING: '경고', RESTRICTION: '예약 제한', PERMANENT: '영구 이용정지' });
+export const PERMANENT_MESSAGE = '강의실 이용 규정에 따라 이용이 제한되었습니다. 담당 부서에 문의하시기 바랍니다.';
+
+/** 위반 유형 → 제재 누적 구분 */
+export const trackOf = type => (type === 'NO_SHOW' ? 'NO_SHOW' : 'GENERAL');
+
+/** 누적 구분과 횟수 → 적용할 제재 단계 { kind, days? } (횟수 0이면 null) */
+export function sanctionStep(track, count) {
+  if (count < 1) return null;
+  const { ladder } = SANCTION_TRACKS[track];
+  return ladder[Math.min(count, ladder.length) - 1];
 }
+
+// 학번(학생) 9자리, 사번(교직원·담당자) 5자리
+export const MEMBER_NO = Object.freeze({ STUDENT: { label: '학번', pattern: /^\d{9}$/, digits: 9 }, STAFF: { label: '사번', pattern: /^\d{5}$/, digits: 5 }, MANAGER: { label: '사번', pattern: /^\d{5}$/, digits: 5 } });
+
+// 함께 이용할 사람을 등록해야 하는 강의실 구분과 최소 등록 비율(신청자 포함)
+export const MEMBER_ROOM_TYPES = ['SEMINAR', 'STUDY'];
+export const minMembers = capacity => Math.ceil(capacity / 2);
 
 // 겹치는 예약을 승인할 때 자동 거절되는 신청자, 이미 승인된 시간에 신청한 사용자에게 보여 주는 안내문
 export const SLOT_TAKEN_MESSAGE =

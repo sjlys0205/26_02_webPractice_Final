@@ -8,7 +8,7 @@ import { createRoomService } from './room-service.js';
 import { createUserService } from './user-service.js';
 import { createViolationService } from './violation-service.js';
 import { AppError, bad, missing } from './errors.js';
-import { ACCOUNT_STATUSES, CATEGORIES, NIGHT_PLEDGE, POLICY, ROLES, ROOM_TYPES, STATUSES, VIOLATION_TYPES, periods } from './rules.js';
+import { ACCOUNT_STATUSES, CATEGORIES, NIGHT_PLEDGE, POLICY, ROLES, ROOM_TYPES, STATUSES, VIOLATION_TYPES, periods, MEMBER_ROOM_TYPES, SANCTION_KINDS, SANCTION_TRACKS } from './rules.js';
 import { kstParts } from './time.js';
 import * as v from './validate.js';
 
@@ -40,6 +40,7 @@ export function createApp({ db, secret, now = () => new Date(), wrapRepo = repo 
   app.get('/api/policies', (_req, res) => res.json({
     ...POLICY, today: kstParts(now()).date, periods: periods(), nightPledge: NIGHT_PLEDGE, categories: CATEGORIES, roles: ROLES, statuses: STATUSES,
     roomTypes: ROOM_TYPES, accountStatuses: ACCOUNT_STATUSES, violationTypes: VIOLATION_TYPES,
+    memberRoomTypes: MEMBER_ROOM_TYPES, sanctionTracks: SANCTION_TRACKS, sanctionKinds: SANCTION_KINDS,
   }));
   app.get('/api/dashboard', (req, res) => {
     const date = req.query.date === undefined ? kstParts(now()).date : v.date(req.query.date);
@@ -167,9 +168,10 @@ export function createApp({ db, secret, now = () => new Date(), wrapRepo = repo 
   });
   app.patch('/api/users/:id/role', login, (req, res) => {
     const id = v.positiveId(req.params.id);
-    v.onlyKeys(req.body, ['role'], ['role']);
+    v.onlyKeys(req.body, ['role', 'memberNo'], ['role', 'memberNo']);
     if (!['STUDENT', 'STAFF'].includes(req.body.role)) throw bad('신분은 STUDENT 또는 STAFF만 지정할 수 있습니다.');
-    res.json(users.changeRole(req.user, id, req.body.role));
+    // 학번(9자리)과 사번(5자리)은 형식이 달라 신분을 바꿀 때 새 번호를 함께 받습니다.
+    res.json(users.changeRole(req.user, id, req.body.role, v.memberNo(req.body.memberNo, req.body.role)));
   });
   app.put('/api/notices/:date', login, (req, res) => {
     const date = v.date(req.params.date);

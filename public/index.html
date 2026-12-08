@@ -99,7 +99,7 @@
     </div>
     <form class="card" @submit.prevent="authMode === 'login' ? login() : signup()">
       <label>이메일<input v-model.trim="authForm.email" type="email" required autocomplete="username"></label>
-      <label v-if="authMode === 'signup'">이름<input v-model.trim="authForm.name" required maxlength="30"></label>
+
       <label>비밀번호<input v-model="authForm.password" type="password" required minlength="8" maxlength="64"
              :autocomplete="authMode === 'login' ? 'current-password' : 'new-password'"></label>
       <template v-if="authMode === 'signup'">
@@ -107,6 +107,13 @@
           <label><input type="radio" value="STUDENT" v-model="authForm.role"> 학생</label>
           <label><input type="radio" value="STAFF" v-model="authForm.role"> 교직원</label>
         </div>
+        <div class="row">
+          <label>이름<input v-model.trim="authForm.name" required maxlength="30"></label>
+          <label>{{ memberNoLabel(authForm.role) }} ({{ memberNoDigits(authForm.role) }}자리)
+            <input v-model.trim="authForm.memberNo" required inputmode="numeric" :pattern="'\\d{' + memberNoDigits(authForm.role) + '}'"
+                   :maxlength="memberNoDigits(authForm.role)" :placeholder="authForm.role === 'STAFF' ? '예: 10001' : '예: 202600001'"></label>
+        </div>
+        <p class="muted">이름과 {{ memberNoLabel(authForm.role) }}은(는) 가입 후 본인이 수정할 수 없습니다.</p>
         <label v-if="authForm.role === 'STAFF'">소속 (학과·부서)<input v-model.trim="authForm.department" required minlength="2" maxlength="40" placeholder="예: 간호학과"></label>
         <p class="muted">영문과 숫자를 포함해 8자 이상.
           <template v-if="authForm.role === 'STAFF'"><b class="warn">교직원 계정은 담당자 승인 후 로그인할 수 있습니다.</b></template>
@@ -119,6 +126,10 @@
   <!-- ───────── 예약 신청 / 수정 ───────── -->
   <main v-else-if="tab === 'apply'" class="narrow">
     <h2>{{ editingId ? '예약 수정 #' + editingId : '예약 신청' }}</h2>
+    <div v-if="mySanction && mySanction.applied" class="card sanction applied">
+      <b>{{ mySanction.kind === 'PERMANENT' ? '영구 이용정지' : '예약 제한 중' }}</b>
+      <span>{{ mySanction.message }}</span>
+    </div>
     <form class="card" @submit.prevent="submitReservation">
       <label>강의실
         <select v-model.number="form.roomId" required>
@@ -149,7 +160,7 @@
         <b :class="form.nightPledge ? 'ok' : 'warn'">{{ form.nightPledge ? '동의함' : '미동의' }}</b>
         <button type="button" class="ghost" @click="showPledge = true">서약서 보기</button>
       </p>
-      <label>이용 명칭 <small class="muted">(대시보드에 공개 표시됩니다)</small>
+      <label>목적 <small class="muted">(대시보드에 공개 표시됩니다)</small>
         <input v-model="form.title" required minlength="2" maxlength="30" placeholder="예: 캡스톤 디자인 회의">
       </label>
       <div class="row">
@@ -158,8 +169,23 @@
             <option v-for="(label, key) in policies.categories" :key="key" :value="key">{{ label }}</option>
           </select>
         </label>
-        <label>인원<input type="number" v-model.number="form.headcount" min="1" :max="selectedRoom ? selectedRoom.capacity : 1000" required></label>
+        <label v-if="!needsMembers">인원<input type="number" v-model.number="form.headcount" min="1" :max="selectedRoom ? selectedRoom.capacity : 1000" required></label>
+        <label v-else>인원<input :value="form.companions.length + 1" disabled></label>
       </div>
+      <fieldset v-if="needsMembers" class="companions">
+        <legend>함께 이용하는 사람 <small class="muted">(신청자 본인 제외)</small></legend>
+        <p :class="['muted', { warn: form.companions.length + 1 < requiredMembers }]">
+          {{ policies.roomTypes[selectedRoom.roomType] }}은(는) 수용 인원 {{ selectedRoom.capacity }}명의 1/2 이상,
+          <b>신청자 포함 {{ requiredMembers }}명 이상</b>을 등록해야 신청할 수 있습니다. (현재 {{ form.companions.length + 1 }}명)
+          이름과 학번(9자리)·사번(5자리)이 시스템에 등록된 정보와 일치해야 합니다.</p>
+        <div v-for="(c, i) in form.companions" :key="i" class="row companion-row">
+          <input v-model.trim="c.name" required maxlength="30" placeholder="이름">
+          <input v-model.trim="c.memberNo" required inputmode="numeric" pattern="\d{9}|\d{5}" maxlength="9" placeholder="학번 또는 사번">
+          <button type="button" class="ghost" @click="form.companions.splice(i, 1)">삭제</button>
+        </div>
+        <button type="button" class="ghost" @click="form.companions.push({ name: '', memberNo: '' })"
+                :disabled="form.companions.length + 1 >= selectedRoom.capacity">+ 이용자 추가</button>
+      </fieldset>
       <div class="actions">
         <button class="primary" :disabled="busy">{{ editingId ? '수정 저장' : '신청하기' }}</button>
         <button v-if="editingId" type="button" class="ghost" @click="resetForm(); go('mine')">취소</button>
@@ -172,12 +198,12 @@
     <h2>내 예약</h2>
     <p v-if="!mine.length" class="muted">예약 내역이 없습니다.</p>
     <table v-else class="list">
-      <thead><tr><th>날짜</th><th>시간</th><th>강의실</th><th>이용 명칭</th><th>인원</th><th>상태</th><th></th></tr></thead>
+      <thead><tr><th>날짜</th><th>시간</th><th>강의실</th><th>목적</th><th>인원</th><th>상태</th><th></th></tr></thead>
       <tbody>
         <template v-for="r in mine" :key="r.id">
           <tr>
             <td>{{ r.date }}</td><td>{{ r.startHour }}:00~{{ r.endHour }}:00 <span v-if="r.nightPledgeVersion" class="tag">야간</span></td>
-            <td>{{ r.location }} {{ r.roomName }}</td><td>{{ r.title }}</td><td>{{ r.headcount }}</td>
+            <td>{{ r.location }} {{ r.roomName }}</td><td>{{ r.title }}<div v-if="r.members && r.members.length" class="reason">이용자: {{ memberNames(r) }}</div></td><td>{{ r.headcount }}</td>
             <td><span :class="['status', 'st-' + r.displayStatus]">{{ policies.statuses[r.displayStatus] }}</span>
               <div v-if="r.rejectReason" class="reason">{{ r.rejectReason }}</div></td>
             <td class="actions">
@@ -210,14 +236,14 @@
     </div>
     <p v-if="!managed.length" class="muted">해당하는 예약이 없습니다.</p>
     <table v-else class="list">
-      <thead><tr><th>#</th><th>날짜·시간</th><th>강의실</th><th>신청자</th><th>이용 명칭</th><th>인원</th><th>상태</th><th></th></tr></thead>
+      <thead><tr><th>#</th><th>날짜·시간</th><th>강의실</th><th>신청자</th><th>목적</th><th>인원</th><th>상태</th><th></th></tr></thead>
       <tbody>
         <tr v-for="r in managed" :key="r.id" :class="{ conflict: conflictIds.has(r.id) }">
           <td>{{ r.id }}</td>
           <td>{{ r.date }} {{ r.startHour }}~{{ r.endHour }}시 <span v-if="r.nightPledgeVersion" class="tag">야간 서약</span></td>
           <td>{{ r.location }} {{ r.roomName }}</td>
           <td>{{ r.userName }} <small class="role">{{ roleLabel(r.userRole) }}</small></td>
-          <td>{{ r.title }} <small class="muted">({{ policies.categories[r.category] }})</small></td>
+          <td>{{ r.title }} <small class="muted">({{ policies.categories[r.category] }})</small><div v-if="r.members && r.members.length" class="reason">이용자: {{ memberNames(r) }}</div></td>
           <td>{{ r.headcount }}</td>
           <td><span :class="['status', 'st-' + r.displayStatus]">{{ policies.statuses[r.displayStatus] }}</span>
             <div v-if="conflictIds.has(r.id)" class="reason">같은 시간 대기 신청 있음 · 승인 시 나머지 자동 거절</div>
@@ -292,10 +318,10 @@
     <h2>교직원 가입 승인</h2>
     <p v-if="!pendingUsers.length" class="muted">승인 대기 중인 교직원 가입 신청이 없습니다.</p>
     <table v-else class="list">
-      <thead><tr><th>가입일</th><th>이름</th><th>이메일</th><th>소속</th><th></th></tr></thead>
+      <thead><tr><th>가입일</th><th>이름</th><th>사번</th><th>이메일</th><th>소속</th><th></th></tr></thead>
       <tbody>
         <tr v-for="u in pendingUsers" :key="u.id">
-          <td>{{ u.createdAt.slice(0, 10) }}</td><td>{{ u.name }}</td><td>{{ u.email }}</td><td>{{ u.department }}</td>
+          <td>{{ u.createdAt.slice(0, 10) }}</td><td>{{ u.name }}</td><td>{{ u.memberNo }}</td><td>{{ u.email }}</td><td>{{ u.department }}</td>
           <td class="actions">
             <button class="primary" @click="approveUser(u)" :disabled="busy">승인</button>
             <button class="danger" @click="rejectUser(u)" :disabled="busy">거절</button>
@@ -306,10 +332,10 @@
 
     <h2 style="margin-top: 28px">전체 회원</h2>
     <table class="list">
-      <thead><tr><th>#</th><th>이름</th><th>이메일</th><th>소속</th><th>신분</th><th>계정 상태</th><th>신분 변경</th></tr></thead>
+      <thead><tr><th>#</th><th>이름</th><th>학번·사번</th><th>이메일</th><th>소속</th><th>신분</th><th>계정 상태</th><th>신분 변경</th></tr></thead>
       <tbody>
         <tr v-for="u in allUsers" :key="u.id" :class="{ inactive: u.status !== 'ACTIVE' }">
-          <td>{{ u.id }}</td><td>{{ u.name }}</td><td>{{ u.email }}</td><td>{{ u.department || '-' }}</td>
+          <td>{{ u.id }}</td><td>{{ u.name }}</td><td>{{ u.memberNo }}</td><td>{{ u.email }}</td><td>{{ u.department || '-' }}</td>
           <td>{{ roleLabel(u.role) }}</td>
           <td>{{ policies.accountStatuses[u.status] }}
             <div v-if="u.reviewReason" class="reason">{{ u.reviewReason }}</div></td>
@@ -339,7 +365,7 @@
       <tbody>
         <tr v-for="v in allViolations" :key="v.id" :class="{ inactive: v.status === 'VOIDED' }">
           <td>{{ v.createdAt.slice(0, 10) }}</td>
-          <td>{{ v.userName }}<div class="reason">{{ v.userEmail }}</div></td>
+          <td>{{ v.userName }}<div class="reason">{{ v.userMemberNo }} · {{ v.userEmail }}</div></td>
           <td>#{{ v.reservationId }} {{ v.date }} {{ v.startHour }}~{{ v.endHour }}시<div class="reason">{{ v.roomName }} · {{ v.title }}</div></td>
           <td><span class="status st-REJECTED">{{ policies.violationTypes[v.type] }}</span></td>
           <td>{{ v.description || '-' }}</td>
@@ -358,10 +384,12 @@
       <form class="card" @submit.prevent="saveProfile">
         <h3>계정 정보</h3>
         <p class="kv"><span>이메일</span><b>{{ user.email }}</b></p>
-        <p class="kv"><span>신분</span><b>{{ roleLabel(user.role) }}</b> <small class="muted">(신분 변경은 담당 부서에 문의)</small></p>
-        <label>이름<input v-model.trim="profileForm.name" required maxlength="30"></label>
+        <p class="kv"><span>이름</span><b>{{ user.name }}</b></p>
+        <p class="kv"><span>{{ memberNoLabel(user.role) }}</span><b>{{ user.memberNo }}</b></p>
+        <p class="kv"><span>신분</span><b>{{ roleLabel(user.role) }}</b></p>
+        <p class="muted notice-line">(이메일, 이름, 학번, 사번 수정이 필요한 경우 담당 부서에 문의하시기 바랍니다.)</p>
         <label>소속<input v-model.trim="profileForm.department" maxlength="40" :required="user.role === 'STAFF'" placeholder="학과·부서"></label>
-        <button class="primary" :disabled="busy">정보 저장</button>
+        <button class="primary" :disabled="busy">소속 저장</button>
       </form>
       <form class="card" @submit.prevent="savePassword">
         <h3>비밀번호 변경</h3>
@@ -375,11 +403,31 @@
     <template v-if="canReserve && myViolations">
       <h2 style="margin-top: 28px">이용규칙 위반 이력</h2>
       <div :class="['card', 'sanction', { applied: myViolations.sanction.applied }]">
-        <b>제재 적용 여부: {{ myViolations.sanction.applied ? '적용 중' : '없음' }}</b>
-        <span>{{ myViolations.sanction.message }}</span>
-        <span class="muted">유효 위반 {{ myViolations.sanction.total }}건
-          <template v-for="(label, key) in policies.violationTypes" :key="key"> · {{ label }} {{ myViolations.sanction.counts[key] }}</template></span>
+        <b>제재 적용 여부: {{ myViolations.sanction.applied ? policies.sanctionKinds[myViolations.sanction.kind] + ' 적용 중' : myViolations.sanction.kind === 'WARNING' ? '경고' : '없음' }}</b>
+        <span v-if="myViolations.sanction.message">{{ myViolations.sanction.message }}</span>
+        <span v-for="(c, key) in myViolations.sanction.counts" :key="key" class="muted">
+          {{ c.label }} 누적 {{ c.count }}회<template v-if="c.next"> → 다음 위반 시 {{ sanctionText(c.next) }}</template></span>
       </div>
+      <details class="card sanction-rules">
+        <summary>제재 기준 보기</summary>
+        <p v-for="(t, key) in policies.sanctionTracks" :key="key"><b>{{ t.label }}</b>:
+          <template v-for="(step, i) in t.ladder" :key="i">{{ i ? ' · ' : '' }}{{ i + 1 }}회 {{ sanctionText(step) }}</template></p>
+        <p class="muted">제재 기간은 제재가 적용된 시점부터 계산하며, 예약 제한 기간 안의 승인·대기 예약은 모두 취소됩니다.</p>
+      </details>
+      <template v-if="myViolations.sanction.history.length">
+        <h3>제재 이력</h3>
+        <table class="list">
+          <thead><tr><th>적용 일시</th><th>구분</th><th>단계</th><th>제재</th><th>종료</th><th>상태</th></tr></thead>
+          <tbody>
+            <tr v-for="s in myViolations.sanction.history" :key="s.id" :class="{ inactive: s.status !== 'ACTIVE' }">
+              <td>{{ kstTime(s.startAt) }}</td><td>{{ s.trackLabel }}</td><td>{{ s.level }}회</td>
+              <td>{{ s.kindLabel }}<template v-if="s.days"> {{ s.days }}일</template></td>
+              <td>{{ s.endAt ? kstTime(s.endAt) : (s.kind === 'PERMANENT' ? '기한 없음' : '-') }}</td>
+              <td>{{ s.status === 'ACTIVE' ? '적용' : '해제' }}<div v-if="s.liftReason" class="reason">{{ s.liftReason }}</div></td>
+            </tr>
+          </tbody>
+        </table>
+      </template>
       <p v-if="!myViolations.violations.length" class="muted">위반 이력이 없습니다.</p>
       <table v-else class="list">
         <thead><tr><th>기록일</th><th>이용 내역</th><th>위반 유형</th><th>내용</th><th>상태</th></tr></thead>
