@@ -9,7 +9,7 @@ import { hashPassword } from './password.js';
 export const defaultDbPath = fileURLToPath(new URL('../data/app.sqlite', import.meta.url));
 export const DEV_SEED_PASSWORD = 'Campus123!';
 // 스키마가 바뀌면 올립니다. 예전 DB 파일이면 초기화를 안내합니다.
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 
 const NOW = "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))";
 
@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS reservations (
   night_pledge_version TEXT,
   night_pledge_at      TEXT,
   cancel_requested_at  TEXT,                     -- 승인 예약의 취소 요청 시각(당일 취소 판단 근거)
+  entered_by           INTEGER REFERENCES users(id), -- 담당부서 입력: 신청자 대신 등록한 담당자·관리자 (이용자 신청이면 NULL)
   created_at           TEXT NOT NULL DEFAULT ${NOW},
   updated_at           TEXT NOT NULL DEFAULT ${NOW},
   CHECK (start_hour >= 9 AND end_hour <= 23 AND start_hour < end_hour)
@@ -203,9 +204,15 @@ export function openDb(path = defaultDbPath, { seedPassword = process.env.SEED_P
   const db = new DatabaseSync(path);
   const version = db.prepare('PRAGMA user_version').get().user_version;
   const hasTables = db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'users'").get().n > 0;
-  if (hasTables && version !== SCHEMA_VERSION) {
+  // v5 → v6: 담당부서 입력 표시 열 추가 (기존 데이터 유지)
+  if (hasTables && version === 5) {
+    db.exec('ALTER TABLE reservations ADD COLUMN entered_by INTEGER REFERENCES users(id)');
+    db.exec('PRAGMA user_version = 6');
+  }
+  const current = db.prepare('PRAGMA user_version').get().user_version;
+  if (hasTables && current !== SCHEMA_VERSION) {
     db.close();
-    throw new Error(`DB 스키마가 바뀌었습니다(파일 v${version}, 코드 v${SCHEMA_VERSION}). 서버를 끄고 npm run db:reset 후 다시 실행하세요.`);
+    throw new Error(`DB 스키마가 바뀌었습니다(파일 v${current}, 코드 v${SCHEMA_VERSION}). 서버를 끄고 npm run db:reset 후 다시 실행하세요.`);
   }
   db.exec(SCHEMA);
   db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);

@@ -64,7 +64,8 @@ rooms (id, name UNIQUE, location, room_type[CLASSROOM|SEMINAR|MEETING|STUDY], ca
        allow_student, allow_staff, sort_order, is_active, created_at, updated_at)
 reservations (id, room_id FK, user_id FK, date, start_hour, end_hour,
               title, category, headcount, status, reject_reason,
-              night_pledge_version, night_pledge_at, cancel_requested_at, created_at, updated_at)
+              night_pledge_version, night_pledge_at, cancel_requested_at,
+              entered_by FK(담당부서 입력: 등록한 담당자·관리자, 이용자 신청이면 NULL), created_at, updated_at)
 reservation_history (id, reservation_id FK, actor_id FK, action,
                      from_status, to_status, reason, cause_history_id FK, created_at)
 reservation_members (reservation_id FK, user_id FK, PK 둘 다)   -- 세미나실·스터디룸 이용자(신청자 제외)
@@ -155,7 +156,7 @@ sanctions (id, user_id FK, track[NO_SHOW|GENERAL], level, kind[WARNING|RESTRICTI
 |---|---|---|---|
 | 신청 | STUDENT·STAFF | 강의실 활성, **대여 가능 대상**, 운영 시간, 야간 서약, 미시작·30일 이내, 인원, 본인 시간 중복 없음, 학생 3시간, **같은 강의실·시간 APPROVED 없음** | 400 / 404 / 409 SLOT_TAKEN |
 | 수정 | 신청자 본인 | PENDING, 신청 조건 재검사 | 403 / 409 |
-| 신청자 지정 등록 | MANAGER·ADMIN | 신청자는 활성 학생·교직원, **신청자 기준** 제재·신청 조건 검사, 신청자 명의로 저장(APPLY 이력은 등록한 담당자, 사유 '담당자·관리자 등록'). 기본은 등록과 동시에 승인(겹치는 대기 신청 자동 거절), approve=false면 승인 대기 | 400 / 403 / 404 / 409 |
+| 담당부서 입력(신청자 지정 등록) | MANAGER·ADMIN | 신청자는 활성 학생·교직원. **최소 검사만**: 강의실 운영 중, 시간 범위(09~23시), **중복 시간대**(승인 예약과 강의실 겹침·신청자 본인 시간 겹침). 대여 대상·시간 한도·인원·야간 서약·예약 기간·이용자 최소 인원·**제재는 적용하지 않음**. 신청자 명의 + `entered_by`(등록자) 저장, APPLY 이력 사유 '담당부서 입력'. 기본은 등록과 동시에 승인(겹치는 대기 신청 자동 거절). 이후 담당자 수정도 같은 최소 검사, 신청자는 수정 불가(취소는 가능) | 400 / 403 / 404 / 409 |
 | 담당자 수정 | MANAGER·ADMIN | PENDING·APPROVED·CANCEL_REQUESTED, 시작 전, **변경 사유 필수**, **신청자 기준**으로 신청 조건 재검사, 승인 상태 유지. 승인 예약을 옮긴 자리의 대기 신청은 자동 거절 (`MANAGE_UPDATE` 이력) | 400 / 403 / 409 |
 | 취소 / 취소 요청 | 신청자 본인 | 시작 전. PENDING → 즉시 취소, APPROVED → 취소 요청 | 403 / 409 TOO_LATE |
 | 승인 취소 | MANAGER | CANCEL_REQUESTED. 당일 취소 위반을 함께 기록하려면 당일 요청이어야 함(아니면 전체 거절) | 403 / 409 |
@@ -219,7 +220,8 @@ sanctions (id, user_id FK, track[NO_SHOW|GENERAL], level, kind[WARNING|RESTRICTI
 | DELETE | /api/rooms/:id | MANAGER | 삭제 (예약 기록 없을 때만) |
 | GET | /api/manage/users?status= | MANAGER | 회원 목록·승인 대기 목록 |
 | POST | /api/users/:id/approve, /reject | MANAGER | 교직원 가입 승인·거절(사유) |
-| POST | /api/manage/reservations | MANAGER·ADMIN | 신청자 지정 예약 등록 {userId, approve?, 신청 항목…} |
+| POST | /api/manage/reservations | MANAGER·ADMIN | 담당부서 입력 {userId, approve?, 신청 항목…} |
+| GET | /api/reservations?source=OFFICE|USER | MANAGER·ADMIN | 예약 목록 입력 경로 필터(담당부서 입력 / 이용자 신청) |
 | PATCH | /api/manage/reservations/:id | MANAGER·ADMIN | 예약 직접 수정 {변경할 값…, reason} |
 | POST | /api/admin/managers | ADMIN | 담당자 계정 생성 {email, name, memberNo, department?, password} |
 | PATCH | /api/admin/users/:id | ADMIN | 회원 정보 수정 {email?, name?, memberNo?, department?} |

@@ -14,8 +14,9 @@ const RESERVATION_SELECT = `SELECT r.id, r.room_id AS roomId, rm.name AS roomNam
   r.user_id AS userId, u.name AS userName, u.member_no AS userMemberNo, u.role AS userRole,
   r.date, r.start_hour AS startHour, r.end_hour AS endHour, r.title, r.category, r.headcount,
   r.status, r.reject_reason AS rejectReason, r.night_pledge_version AS nightPledgeVersion, r.night_pledge_at AS nightPledgeAt, r.cancel_requested_at AS cancelRequestedAt,
+  r.entered_by AS enteredBy, eb.name AS enteredByName,
   r.created_at AS createdAt, r.updated_at AS updatedAt
-  FROM reservations r JOIN rooms rm ON rm.id = r.room_id JOIN users u ON u.id = r.user_id`;
+  FROM reservations r JOIN rooms rm ON rm.id = r.room_id JOIN users u ON u.id = r.user_id LEFT JOIN users eb ON eb.id = r.entered_by`;
 
 // 두 시간 구간 [a.start, a.end)와 [b.start, b.end)가 겹치는 조건. 10~12와 12~14는 겹치지 않습니다.
 const OVERLAP = 'r.start_hour < ? AND ? < r.end_hour';
@@ -80,8 +81,11 @@ export function createRepository(db) {
     mine(userId) {
       return db.prepare(`${RESERVATION_SELECT} WHERE r.user_id = ? ORDER BY r.date DESC, r.start_hour DESC, r.id DESC`).all(userId);
     },
-    list({ status, date } = {}) {
+    /** source: OFFICE(담당부서 입력) | USER(이용자 신청) */
+    list({ status, date, source } = {}) {
       const where = [], params = [];
+      if (source === 'OFFICE') where.push('r.entered_by IS NOT NULL');
+      if (source === 'USER') where.push('r.entered_by IS NULL');
       if (status) { where.push('r.status = ?'); params.push(status); }
       if (date) { where.push('r.date = ?'); params.push(date); }
       const sql = `${RESERVATION_SELECT}${where.length ? ' WHERE ' + where.join(' AND ') : ''} ORDER BY r.date, r.start_hour, r.created_at, r.id`;
@@ -132,11 +136,11 @@ export function createRepository(db) {
     },
 
     // ── 예약 변경 ───────────────────────────────────────────
-    insertReservation({ roomId, userId, date, startHour, endHour, title, category, headcount, nightPledgeVersion, nightPledgeAt }) {
+    insertReservation({ roomId, userId, date, startHour, endHour, title, category, headcount, nightPledgeVersion, nightPledgeAt, enteredBy = null }) {
       const result = db.prepare(`INSERT INTO reservations
-        (room_id, user_id, date, start_hour, end_hour, title, category, headcount, night_pledge_version, night_pledge_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(roomId, userId, date, startHour, endHour, title, category, headcount, nightPledgeVersion, nightPledgeAt);
+        (room_id, user_id, date, start_hour, end_hour, title, category, headcount, night_pledge_version, night_pledge_at, entered_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(roomId, userId, date, startHour, endHour, title, category, headcount, nightPledgeVersion, nightPledgeAt, enteredBy);
       return reservation(Number(result.lastInsertRowid));
     },
     updateReservation(id, { roomId, date, startHour, endHour, title, category, headcount, nightPledgeVersion, nightPledgeAt }) {

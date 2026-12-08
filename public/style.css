@@ -130,3 +130,4 @@ tr.inactive { opacity: .5; }
 .sanction-rules p { margin: 6px 0; }
 label.check { flex-direction: row; align-items: center; gap: 8px; }
 label.check input { width: auto; }
+.tag.office { background: rgba(143, 168, 255, 0.18); color: #b9c8ff; border: 1px solid rgba(143, 168, 255, 0.5); }

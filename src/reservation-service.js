@@ -70,7 +70,7 @@ export function createReservationService(repo, now = () => new Date()) {
    * 세미나실·스터디룸: 신청자를 제외한 이용자(이름 + 학번·사번)가 등록된 회원과 일치하는지 확인하고
    * 신청자 포함 인원이 수용 인원의 1/2 이상인지 검사합니다. 다른 구분의 강의실이면 null.
    */
-  function resolveMembers(actor, room, input) {
+  function resolveMembers(actor, room, input, { minimum = true } = {}) {
     const list = input.companions ?? [];
     if (!MEMBER_ROOM_TYPES.includes(room.roomType)) {
       if (list.length) throw new AppError(400, 'BAD_INPUT', '함께 이용하는 사람은 세미나실·스터디룸 예약에서만 등록합니다.');
@@ -88,12 +88,34 @@ export function createReservationService(repo, now = () => new Date()) {
       throw new AppError(400, 'COMPANION_MISMATCH', `등록된 회원 정보와 일치하지 않습니다: ${mismatched.join(', ')} (이름과 학번·사번을 확인하세요)`);
     }
     const required = minMembers(room.capacity);
-    if (ids.size + 1 < required) {
+    if (minimum && ids.size + 1 < required) {
       throw new AppError(400, 'MIN_MEMBERS',
         `${ROOM_TYPES[room.roomType]}은(는) 수용 인원(${room.capacity}명)의 1/2 이상인 ${required}명 이상(신청자 포함)이 등록되어야 신청할 수 있습니다. (현재 ${ids.size + 1}명)`);
     }
     return [...ids];
   }
+
+  /**
+   * 담당부서 입력(담당자·관리자가 신청자를 지정해 등록) 규칙: 최소 검사만 합니다.
+   *   강의실 존재·운영 중, 시간 범위(09~23시, 시작 < 종료), 중복 시간대(승인 예약과 강의실 겹침, 신청자 본인 시간 겹침)
+   *   → 대여 대상·야간 서약·예약 가능 기간·인원·학생 시간 한도·이용자 최소 인원·제재는 적용하지 않습니다.
+   *   이용자를 적은 경우에는 등록된 회원과 일치하는지만 확인합니다.
+   */
+  function checkOfficeRules(owner, input, exceptId = 0) {
+    const room = repo.room(input.roomId);
+    if (!room) throw missing('강의실');
+    if (!room.isActive) throw conflict('ROOM_INACTIVE', '현재 운영하지 않는 강의실입니다.');
+    if (input.startHour < POLICY.openHour || input.endHour > POLICY.nightEndHour || input.startHour >= input.endHour) {
+      throw new AppError(400, 'OUT_OF_HOURS', `이용 시간은 ${POLICY.openHour}시~${POLICY.nightEndHour}시 사이이며, 시작이 종료보다 빨라야 합니다.`);
+    }
+    const members = input.companions?.length ? resolveMembers(owner, room, input, { minimum: false }) : (MEMBER_ROOM_TYPES.includes(room.roomType) ? [] : null);
+    if (repo.userOverlaps(owner.id, input.date, input.startHour, input.endHour, exceptId).length) {
+      throw conflict('DUPLICATE_RESERVATION', '신청자에게 같은 시간의 다른 예약이 이미 있습니다.');
+    }
+    if (repo.roomOverlaps(input.roomId, input.date, input.startHour, input.endHour, OCCUPYING, exceptId).length) throw slotTaken();
+    return members;
+  }
+  const noPledge = { nightPledgeVersion: null, nightPledgeAt: null };
 
   /** 기존 예약 값 + 바꿀 값. 이용자 목록을 따로 보내지 않았으면 기존 목록 유지(세미나실·스터디룸을 유지하는 경우에만) */
   function mergePatch(current, patch) {
@@ -169,6 +191,7 @@ export function createReservationService(repo, now = () => new Date()) {
         if (!current) throw missing('예약');
         if (current.userId !== actor.id) throw forbidden();
         if (current.status !== 'PENDING') throw invalidState('승인 대기 중인 예약만 수정할 수 있습니다.');
+        if (current.enteredBy !== null) throw invalidState('담당부서에서 입력한 예약은 담당 부서에 문의해 변경하세요. (취소는 가능합니다)');
         if (hasStarted(current.date, current.startHour, now())) throw tooLate();
         assertCanReserve(repo, now, actor.id);
         // 수정 시점의 신분 기준으로 다시 검사합니다(신분 변경 이후 수정하는 경우 포함).
@@ -182,8 +205,9 @@ export function createReservationService(repo, now = () => new Date()) {
     },
 
     /**
-     * 담당자·관리자의 예약 등록(신청자 지정): 담당자 → 신청자는 활성 학생·교직원 → 신청자 기준 제재·규칙 검사
-     *   → 신청자 명의로 저장 + APPLY 이력(등록한 담당자, 사유 '담당자·관리자 등록')
+     * 담당부서 입력(신청자 지정 등록): 담당자 → 신청자는 활성 학생·교직원 → 최소 검사(checkOfficeRules)
+     *   → 신청자 명의 + entered_by(등록한 담당자)로 저장 + APPLY 이력(사유 '담당부서 입력')
+     *   신청자가 제재 중이어도 등록할 수 있습니다.
      *   → approve=true면 같은 트랜잭션에서 APPROVED + APPROVE 이력 + 겹치는 대기 신청 자동 거절
      * 전화·방문 신청이나 공식 행사처럼 담당자가 대신 등록하는 경우입니다.
      */
@@ -195,11 +219,10 @@ export function createReservationService(repo, now = () => new Date()) {
         if (owner.status !== 'ACTIVE' || !RESERVER_ROLES.includes(owner.role)) {
           throw new AppError(400, 'BAD_INPUT', '신청자는 활성 상태의 학생·교직원 계정이어야 합니다.');
         }
-        assertCanReserve(repo, now, owner.id);
-        const members = checkReservationRules(owner, input);
-        const created = repo.insertReservation({ ...input, userId: owner.id, ...pledgeFields(input) });
+        const members = checkOfficeRules(owner, input);
+        const created = repo.insertReservation({ ...input, userId: owner.id, ...noPledge, enteredBy: actor.id });
         if (members) repo.setMembers(created.id, members);
-        repo.addHistory({ reservationId: created.id, actorId: actor.id, action: 'APPLY', toStatus: 'PENDING', reason: '담당자·관리자 등록' });
+        repo.addHistory({ reservationId: created.id, actorId: actor.id, action: 'APPLY', toStatus: 'PENDING', reason: '담당부서 입력' });
         if (!approve) return { reservation: view(created), autoRejected: [] };
         const approved = repo.setStatus(created.id, 'APPROVED');
         const historyId = repo.addHistory({ reservationId: created.id, actorId: actor.id, action: 'APPROVE', fromStatus: 'PENDING', toStatus: 'APPROVED' });
@@ -224,9 +247,12 @@ export function createReservationService(repo, now = () => new Date()) {
         if (hasStarted(current.date, current.startHour, now())) throw tooLate();
         const owner = repo.user(current.userId);
         const merged = mergePatch(current, patch);
-        const members = checkReservationRules(owner, merged, current.id);
+        // 담당부서 입력 예약은 등록 때와 같은 최소 검사, 이용자 신청 예약은 신청자 기준 전체 규칙
+        const office = current.enteredBy !== null;
+        const members = office ? checkOfficeRules(owner, merged, current.id) : checkReservationRules(owner, merged, current.id);
         const keepPledge = current.nightPledgeVersion && merged.endHour > POLICY.dayEndHour;
-        const pledge = keepPledge ? { nightPledgeVersion: current.nightPledgeVersion, nightPledgeAt: current.nightPledgeAt } : pledgeFields(merged);
+        const pledge = office ? noPledge
+          : keepPledge ? { nightPledgeVersion: current.nightPledgeVersion, nightPledgeAt: current.nightPledgeAt } : pledgeFields(merged);
         const updated = repo.updateReservation(current.id, { ...merged, ...pledge });
         repo.setMembers(current.id, members ?? []);
         const historyId = repo.addHistory({

@@ -150,7 +150,7 @@
           <option v-for="r in reservableRooms" :key="r.id" :value="r.id">{{ r.location }} {{ r.name }} ({{ policies.roomTypes[r.roomType] }}, {{ r.capacity }}명)</option>
         </select>
       </label>
-      <label>날짜<input type="date" v-model="form.date" :min="policies.today" :max="maxDate" required></label>
+      <label>날짜<input type="date" v-model="form.date" :min="officeMode ? null : policies.today" :max="officeMode ? null : maxDate" required></label>
       <div class="row">
         <label>시작
           <select v-model.number="form.startHour" required>
@@ -163,7 +163,9 @@
           </select>
         </label>
       </div>
-      <p :class="['muted', { warn: overStudentLimit }]">
+      <p v-if="officeMode" class="muted"><span class="tag office">담당부서 입력</span>
+        강의실 운영 여부·시간 범위·<b>중복 시간대</b>(승인 예약과 강의실 겹침, 신청자 본인 시간 겹침)만 검사합니다. 대여 대상·시간 한도·인원·야간 서약·예약 기간·제재는 적용하지 않으며, 신청자의 내 예약에 '담당부서 입력'으로 표시됩니다.</p>
+      <p v-else :class="['muted', { warn: overStudentLimit }]">
         이용 {{ form.endHour - form.startHour }}시간
         <template v-if="formRole === 'STUDENT'"> · 학생은 하루 합계 {{ policies.studentMaxHoursPerDay }}시간까지</template>
         <template v-else-if="formRole === 'STAFF'"> · 교직원은 시간 제한 없음</template>
@@ -182,7 +184,7 @@
             <option v-for="(label, key) in policies.categories" :key="key" :value="key">{{ label }}</option>
           </select>
         </label>
-        <label v-if="!needsMembers">인원<input type="number" v-model.number="form.headcount" min="1" :max="selectedRoom ? selectedRoom.capacity : 1000" required></label>
+        <label v-if="!needsMembers">인원<input type="number" v-model.number="form.headcount" min="1" :max="officeMode ? 1000 : selectedRoom ? selectedRoom.capacity : 1000" required></label>
         <label v-else>인원<input :value="form.companions.length + 1" disabled></label>
       </div>
       <fieldset v-if="needsMembers" class="companions">
@@ -211,19 +213,24 @@
 
   <!-- ───────── 내 예약 ───────── -->
   <main v-else-if="tab === 'mine'">
-    <h2>내 예약</h2>
-    <p v-if="!mine.length" class="muted">예약 내역이 없습니다.</p>
+    <div class="filter-bar">
+      <h2>내 예약</h2>
+      <select v-model="mineFilter">
+        <option value="">전체</option><option value="OFFICE">담당부서 입력</option>
+      </select>
+    </div>
+    <p v-if="!mineShown.length" class="muted">예약 내역이 없습니다.</p>
     <table v-else class="list">
       <thead><tr><th>날짜</th><th>시간</th><th>강의실</th><th>목적</th><th>인원</th><th>상태</th><th></th></tr></thead>
       <tbody>
-        <template v-for="r in mine" :key="r.id">
+        <template v-for="r in mineShown" :key="r.id">
           <tr>
             <td>{{ r.date }}</td><td>{{ r.startHour }}:00~{{ r.endHour }}:00 <span v-if="r.nightPledgeVersion" class="tag">야간</span></td>
-            <td>{{ r.location }} {{ r.roomName }}</td><td>{{ r.title }}<div v-if="r.members && r.members.length" class="reason">이용자: {{ memberNames(r) }}</div></td><td>{{ r.headcount }}</td>
+            <td>{{ r.location }} {{ r.roomName }}</td><td>{{ r.title }} <span v-if="r.enteredBy" class="tag office">담당부서 입력</span><div v-if="r.members && r.members.length" class="reason">이용자: {{ memberNames(r) }}</div></td><td>{{ r.headcount }}</td>
             <td><span :class="['status', 'st-' + r.displayStatus]">{{ policies.statuses[r.displayStatus] }}</span>
               <div v-if="r.rejectReason" class="reason">{{ r.rejectReason }}</div></td>
             <td class="actions">
-              <button v-if="r.displayStatus === 'PENDING'" class="ghost" @click="startEdit(r)">수정</button>
+              <button v-if="r.displayStatus === 'PENDING' && !r.enteredBy" class="ghost" @click="startEdit(r)">수정</button>
               <button v-if="r.displayStatus === 'PENDING'" class="danger" @click="cancel(r)" :disabled="busy">취소</button>
               <button v-if="r.displayStatus === 'APPROVED' && !isStarted(r)" class="danger" @click="cancel(r)" :disabled="busy">취소 요청</button>
               <button class="ghost" @click="toggleHistory(r.id)">이력</button>
@@ -250,6 +257,9 @@
       </select>
       <input type="date" v-model="manageFilter.date" @change="loadManage">
       <button class="ghost" @click="manageFilter.date = ''; loadManage()">날짜 해제</button>
+      <select v-model="manageFilter.source" @change="loadManage" title="입력 경로">
+        <option value="">입력 경로: 전체</option><option value="OFFICE">담당부서 입력</option><option value="USER">이용자 신청</option>
+      </select>
     </div>
     <p v-if="!managed.length" class="muted">해당하는 예약이 없습니다.</p>
     <table v-else class="list">
@@ -259,7 +269,8 @@
           <td>{{ r.id }}</td>
           <td>{{ r.date }} {{ r.startHour }}~{{ r.endHour }}시 <span v-if="r.nightPledgeVersion" class="tag">야간 서약</span></td>
           <td>{{ r.location }} {{ r.roomName }}</td>
-          <td>{{ r.userName }} <small class="role">{{ roleLabel(r.userRole) }}</small></td>
+          <td>{{ r.userName }} <small class="role">{{ roleLabel(r.userRole) }}</small>
+            <div v-if="r.enteredBy" class="reason"><span class="tag office">담당부서 입력</span> {{ r.enteredByName }}</div></td>
           <td>{{ r.title }} <small class="muted">({{ policies.categories[r.category] }})</small><div v-if="r.members && r.members.length" class="reason">이용자: {{ memberNames(r) }}</div></td>
           <td>{{ r.headcount }}</td>
           <td><span :class="['status', 'st-' + r.displayStatus]">{{ policies.statuses[r.displayStatus] }}</span>

@@ -66,10 +66,11 @@ export function createApp({ db, secret, now = () => new Date(), wrapRepo = repo 
   });
   app.get('/api/reservations/mine', login, (req, res) => res.json(repo.mine(req.user.id).map(reservations.view)));
   app.get('/api/reservations', ...manager, (req, res) => {
-    const { status, date } = req.query;
+    const { status, date, source } = req.query;
     const stored = ['PENDING', 'APPROVED', 'CANCEL_REQUESTED', 'REVOKED', 'NO_SHOW', 'REJECTED', 'CANCELLED'];
     if (status !== undefined && !stored.includes(status)) throw bad('status 값이 올바르지 않습니다.');
-    res.json(repo.list({ status, date: date === undefined ? undefined : v.date(date) }).map(managerView));
+    if (source !== undefined && !['OFFICE', 'USER'].includes(source)) throw bad('source는 OFFICE(담당부서 입력) 또는 USER(이용자 신청)입니다.');
+    res.json(repo.list({ status, date: date === undefined ? undefined : v.date(date), source }).map(managerView));
   });
   app.get('/api/reservations/:id', login, (req, res) => res.json(reservations.readable(req.user, v.positiveId(req.params.id))));
   app.get('/api/reservations/:id/history', login, (req, res) => {

@@ -30,7 +30,8 @@ createApp({
       mine: [],
       histories: {},
       managed: [],
-      manageFilter: { status: 'PENDING', date: '' },
+      manageFilter: { status: 'PENDING', date: '', source: '' },
+      mineFilter: '',            // 내 예약: '' 전체 | OFFICE 담당부서 입력
       pendingCount: 0,
       manageRooms: [],
       roomForm: { id: null, name: '', location: '', roomType: 'CLASSROOM', capacity: 30, allowStudent: true, allowStaff: true, sortOrder: 0 },
@@ -50,6 +51,7 @@ createApp({
   computed: {
     // 담당자·관리자 공통 운영 화면 / 관리자 전용 기능
     isManager() { return ['MANAGER', 'ADMIN'].includes(this.user?.role); },
+    mineShown() { return this.mineFilter === 'OFFICE' ? this.mine.filter(r => r.enteredBy) : this.mine; },
     isAdmin() { return this.user?.role === 'ADMIN'; },
     /** 신청 폼의 규칙 안내·강의실 목록 기준 신분: 담당자 수정 중이면 신청자 신분 */
     formRole() {
@@ -69,16 +71,18 @@ createApp({
       return { gridTemplateColumns: `96px repeat(${n}, minmax(120px, 1fr))`, gridTemplateRows: `40px 34px repeat(${this.dash?.periods.length || 0}, 64px)` };
     },
     /** 내 신분으로 예약할 수 있는 강의실만 (서버도 같은 규칙을 다시 검사) */
-    reservableRooms() { return this.proxyCreate && !this.formRole ? this.rooms : this.rooms.filter(r => this.allowedFor(r, this.formRole)); },
+    reservableRooms() { return this.officeMode ? this.rooms : this.rooms.filter(r => this.allowedFor(r, this.formRole)); },
     pendingUsers() { return this.allUsers.filter(u => u.status === 'PENDING'); },
     selectedRoom() { return this.rooms.find(r => r.id === this.form.roomId); },
     /** 세미나실·스터디룸은 함께 이용하는 사람을 등록 (신청자 포함 수용 인원의 1/2 이상) */
-    needsMembers() { return !!this.selectedRoom && this.policies.memberRoomTypes.includes(this.selectedRoom.roomType); },
+    needsMembers() { return !this.officeMode && !!this.selectedRoom && this.policies.memberRoomTypes.includes(this.selectedRoom.roomType); },
     requiredMembers() { return this.selectedRoom ? Math.ceil(this.selectedRoom.capacity / 2) : 0; },
     startHours() { return range(this.policies.openHour, this.policies.nightEndHour); },
     endHours() { return range(this.form.startHour + 1, this.policies.nightEndHour + 1); },
-    needsPledge() { return this.form.endHour > this.policies.dayEndHour; },
-    overStudentLimit() { return this.formRole === 'STUDENT' && this.form.endHour - this.form.startHour > this.policies.studentMaxHoursPerDay; },
+    /** 담당부서 입력(신청자 지정 등록·그 예약의 수정): 중복 시간대만 검사 */
+    officeMode() { return !!this.proxyCreate || !!this.manageEdit?.office; },
+    needsPledge() { return !this.officeMode && this.form.endHour > this.policies.dayEndHour; },
+    overStudentLimit() { return !this.officeMode && this.formRole === 'STUDENT' && this.form.endHour - this.form.startHour > this.policies.studentMaxHoursPerDay; },
     maxDate() { return this.policies.today ? addDays(this.policies.today, this.policies.maxDaysAhead) : ''; },
     /** 담당자 목록에서 같은 강의실·날짜에 시간이 겹치는 대기 신청 표시 */
     conflictIds() {
@@ -300,7 +304,7 @@ createApp({
       await this.run(async () => {
         const result = await this.api('/api/manage/reservations', { method: 'POST', body: { ...body, userId, approve } });
         this.resetForm();
-        this.manageFilter.status = result.reservation.status;
+        this.manageFilter = { status: result.reservation.status, date: '', source: 'OFFICE' };
         this.go('manage');
         return result;
       }, result => `${result.reservation.userName} 님 명의로 예약을 ${result.reservation.status === 'APPROVED' ? '등록·승인' : '등록(승인 대기)'}했습니다.`
@@ -311,7 +315,7 @@ createApp({
     async startManageEdit(r) {
       await this.loadRooms();
       this.startEdit(r);
-      this.manageEdit = { name: r.userName, role: r.userRole };
+      this.manageEdit = { name: r.userName, role: r.userRole, office: !!r.enteredBy };
     },
     async submitManageEdit(body) {
       await this.run(async () => {
@@ -362,6 +366,7 @@ createApp({
       const params = new URLSearchParams();
       if (this.manageFilter.status) params.set('status', this.manageFilter.status);
       if (this.manageFilter.date) params.set('date', this.manageFilter.date);
+      if (this.manageFilter.source) params.set('source', this.manageFilter.source);
       try { this.managed = await this.api(`/api/reservations?${params}`); this.refreshPendingCount(); }
       catch (error) { this.notify(error.message, 'error'); }
     },

@@ -115,30 +115,36 @@ test('E03 DB 트리거: 승인된 예약을 SQL로 직접 옮겨도 다른 승�
 
 const createFor = (f, body, who = 'manager') => f.request('/api/manage/reservations', { token: f.tokens[who], method: 'POST', body: f.reservation(body) });
 
-test('E04 담당자·관리자가 신청자를 지정해 예약 등록: 바로 승인·겹치는 대기 자동 거절, 신청자 기준 규칙, 이용자는 403', async t => {
+test('E04 담당부서 입력: 최소 검사(중복 시간대)만 통과하면 등록, 바로 승인·겹치는 대기 자동 거절, 이용자는 403', async t => {
   const f = await fixture(t);
   const waiting = (await f.apply('student2')).data;                       // 내일 303호 10~12 대기
   assert.equal((await createFor(f, { userId: 3 }, 'student1')).status, 403);
   assert.equal((await createFor(f, { userId: 1 })).status, 400, '담당자 명의로는 등록 불가');
   assert.equal((await createFor(f, { userId: 999 })).status, 404);
-  assert.equal((await createFor(f, { userId: 3, roomId: 10 })).data.code, 'ROOM_ROLE_RESTRICTED', '신청자(학생) 기준 대여 대상');
-  assert.equal((await createFor(f, { userId: 3, startHour: 9, endHour: 13 })).data.code, 'HOURS_LIMIT_EXCEEDED');
+
+  // 기존 규칙(대여 대상·학생 시간 한도·인원·야간 서약·30일·지난 시간)과 관계없이 등록
+  const relaxed = await createFor(f, { userId: 3, roomId: 10, startHour: 15, endHour: 22, headcount: 500, date: '2027-02-01' });
+  assert.equal(relaxed.status, 201, JSON.stringify(relaxed.data));
+  assert.equal(relaxed.data.reservation.enteredBy, 1, '담당부서 입력 표시');
+  assert.equal((await createFor(f, { userId: 3, roomId: 11, date: '2026-12-09', startHour: 9, endHour: 10 })).status, 201, '지난 시간·이용자 미등록 스터디룸도 가능');
 
   const created = await createFor(f, { userId: 3, title: '학과 행사 준비' });
   assert.equal(created.status, 201, JSON.stringify(created.data));
-  assert.deepEqual([created.data.reservation.userId, created.data.reservation.status], [3, 'APPROVED']);
+  assert.deepEqual([created.data.reservation.userId, created.data.reservation.status, created.data.reservation.enteredByName], [3, 'APPROVED', '시설 담당자']);
   assert.deepEqual(created.data.autoRejected.map(r => r.id), [waiting.id], '겹치는 대기 신청 자동 거절');
   const history = (await f.request(`/api/reservations/${created.data.reservation.id}/history`, { token: f.tokens.student1 })).data;
-  assert.deepEqual(history.map(h => [h.action, h.actorRole]), [['APPLY', 'MANAGER'], ['APPROVE', 'MANAGER']]);
-  assert.equal((await f.request('/api/reservations/mine', { token: f.tokens.student1 })).data.length, 1, '신청자의 내 예약에 표시');
+  assert.deepEqual(history.map(h => [h.action, h.actorRole, h.reason]), [['APPLY', 'MANAGER', '담당부서 입력'], ['APPROVE', 'MANAGER', null]]);
 
-  assert.equal((await createFor(f, { userId: 3, roomId: 4 }, 'admin')).data.code, 'DUPLICATE_RESERVATION', '신청자 본인 중복');
+  // 최소 검사: 중복 시간대
+  assert.equal((await createFor(f, { userId: 2 }, 'admin')).data.code, 'SLOT_TAKEN', '승인 예약과 강의실 겹침');
+  assert.equal((await createFor(f, { userId: 3, roomId: 4 }, 'admin')).data.code, 'DUPLICATE_RESERVATION', '신청자 본인 시간 겹침');
+  assert.equal((await createFor(f, { userId: 3, roomId: 4, startHour: 14, endHour: 13 })).data.code, 'OUT_OF_HOURS');
   const pending = await createFor(f, { userId: 2, roomId: 4, approve: false }, 'admin');
   assert.equal(pending.data.reservation.status, 'PENDING', 'approve=false면 승인 대기로 등록');
   assert.equal((await createFor(f, { userId: 2, roomId: 5, approve: 'yes' })).status, 400);
 });
 
-test('E05 담당자 등록도 신청자가 예약 제한 중이면 403', async t => {
+test('E05 담당부서 입력: 신청자가 제재 중이어도 등록 가능, 목록 필터(source), 신청자 본인 화면에서 확인', async t => {
   const f = await fixture(t);
   const a = (await f.apply('student1', { date: '2026-12-10', startHour: 11, endHour: 12 })).data;
   await f.act('manager', a.id, 'approve');
@@ -146,5 +152,23 @@ test('E05 담당자 등록도 신청자가 예약 제한 중이면 403', async t
   const record = body => f.request(`/api/reservations/${a.id}/violations`, { token: f.tokens.manager, method: 'POST', body });
   await record({ type: 'POOR_CLEANUP' });
   await record({ type: 'OTHER', description: '소음' });
-  assert.equal((await createFor(f, { userId: 3 })).data.code, 'RESERVATION_RESTRICTED');
+  assert.equal((await f.apply('student1')).data.code, 'RESERVATION_RESTRICTED', '본인 신청은 제한');
+  const office = await createFor(f, { userId: 3 });
+  assert.equal(office.status, 201, '담당부서 입력은 제재 중에도 가능');
+
+  const list = source => f.request(`/api/reservations${source ? '?source=' + source : ''}`, { token: f.tokens.manager });
+  assert.deepEqual((await list('OFFICE')).data.map(r => r.id), [office.data.reservation.id]);
+  assert.ok(!(await list('USER')).data.some(r => r.id === office.data.reservation.id));
+  assert.equal((await list('ETC')).status, 400);
+  const mine = (await f.request('/api/reservations/mine', { token: f.tokens.student1 })).data;
+  assert.deepEqual(mine.filter(r => r.enteredBy).map(r => r.id), [office.data.reservation.id], '신청자 내 예약에서 담당부서 입력 확인');
+  const asked = await createFor(f, { userId: 4, roomId: 5, approve: false });
+  const selfEdit = await f.request(`/api/reservations/${asked.data.reservation.id}`, { token: f.tokens.student2, method: 'PATCH', body: { startHour: 13, endHour: 14 } });
+  assert.equal(selfEdit.status, 409, '담당부서 입력 예약은 신청자가 직접 수정 불가');
+  assert.equal((await f.act('student2', asked.data.reservation.id, 'cancel')).data.status, 'CANCELLED', '취소는 가능');
+
+  // 담당부서 입력 예약을 수정할 때도 최소 검사만 적용
+  f.setNow('2026-12-10T12:20:00+09:00');
+  const moved = await manageEdit(f, office.data.reservation.id, { roomId: 10, startHour: 9, endHour: 15, reason: '행사 장소 변경' });
+  assert.equal(moved.status, 200, JSON.stringify(moved.data));
 });
