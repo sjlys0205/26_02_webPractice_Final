@@ -19,7 +19,7 @@
 | 비로그인 방문자 | — | 대시보드(날짜별 강의실 이용 현황) 조회 |
 | STUDENT (학생) | 회원가입 | 예약 신청(**하루 합계 최대 3시간**), 본인 예약 수정(대기 중)·취소 |
 | STAFF (교직원) | 회원가입에서 교직원 선택(소속 입력) → **담당자 승인 후 활성화** | 학생과 같음, **시간 제한 없음**(운영 시간 안에서) |
-| MANAGER (담당자) | **관리자가 생성** (시드 1개) | 강의실 추가·수정·삭제·운영 중지, 예약 승인·거절·**직접 수정**, 교직원 가입 승인·거절, 신분 변경, 위반 기록·철회 |
+| MANAGER (담당자) | **관리자가 생성** (시드 1개) | 강의실 추가·수정·삭제·운영 중지, 예약 승인·거절·**직접 수정**·**신청자 지정 등록**, 교직원 가입 승인·거절, 신분 변경, 위반 기록·철회 |
 | ADMIN (관리자) | 시드 계정 | 담당자 업무 전체 + **회원 정보 수정**(이메일·이름·학번/사번·소속) + **담당자 계정 생성**(이메일 유효성·중복 검사) |
 
 - 서버는 `OPERATOR_ROLES = ['MANAGER','ADMIN']`로 운영 업무 권한을, `requireRole('ADMIN')`으로 관리자 전용 권한을 검사
@@ -155,6 +155,7 @@ sanctions (id, user_id FK, track[NO_SHOW|GENERAL], level, kind[WARNING|RESTRICTI
 |---|---|---|---|
 | 신청 | STUDENT·STAFF | 강의실 활성, **대여 가능 대상**, 운영 시간, 야간 서약, 미시작·30일 이내, 인원, 본인 시간 중복 없음, 학생 3시간, **같은 강의실·시간 APPROVED 없음** | 400 / 404 / 409 SLOT_TAKEN |
 | 수정 | 신청자 본인 | PENDING, 신청 조건 재검사 | 403 / 409 |
+| 신청자 지정 등록 | MANAGER·ADMIN | 신청자는 활성 학생·교직원, **신청자 기준** 제재·신청 조건 검사, 신청자 명의로 저장(APPLY 이력은 등록한 담당자, 사유 '담당자·관리자 등록'). 기본은 등록과 동시에 승인(겹치는 대기 신청 자동 거절), approve=false면 승인 대기 | 400 / 403 / 404 / 409 |
 | 담당자 수정 | MANAGER·ADMIN | PENDING·APPROVED·CANCEL_REQUESTED, 시작 전, **변경 사유 필수**, **신청자 기준**으로 신청 조건 재검사, 승인 상태 유지. 승인 예약을 옮긴 자리의 대기 신청은 자동 거절 (`MANAGE_UPDATE` 이력) | 400 / 403 / 409 |
 | 취소 / 취소 요청 | 신청자 본인 | 시작 전. PENDING → 즉시 취소, APPROVED → 취소 요청 | 403 / 409 TOO_LATE |
 | 승인 취소 | MANAGER | CANCEL_REQUESTED. 당일 취소 위반을 함께 기록하려면 당일 요청이어야 함(아니면 전체 거절) | 403 / 409 |
@@ -218,6 +219,7 @@ sanctions (id, user_id FK, track[NO_SHOW|GENERAL], level, kind[WARNING|RESTRICTI
 | DELETE | /api/rooms/:id | MANAGER | 삭제 (예약 기록 없을 때만) |
 | GET | /api/manage/users?status= | MANAGER | 회원 목록·승인 대기 목록 |
 | POST | /api/users/:id/approve, /reject | MANAGER | 교직원 가입 승인·거절(사유) |
+| POST | /api/manage/reservations | MANAGER·ADMIN | 신청자 지정 예약 등록 {userId, approve?, 신청 항목…} |
 | PATCH | /api/manage/reservations/:id | MANAGER·ADMIN | 예약 직접 수정 {변경할 값…, reason} |
 | POST | /api/admin/managers | ADMIN | 담당자 계정 생성 {email, name, memberNo, department?, password} |
 | PATCH | /api/admin/users/:id | ADMIN | 회원 정보 수정 {email?, name?, memberNo?, department?} |

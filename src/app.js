@@ -193,6 +193,13 @@ export function createApp({ db, secret, now = () => new Date(), wrapRepo = repo 
     if (req.body.department !== undefined) patch.department = req.body.department === '' ? null : v.text(req.body.department, '소속', 2, 40);
     res.json(users.updateInfo(req.user, id, patch));
   });
+  // 담당자·관리자: 신청자를 지정해 예약 등록 {userId, approve, ...신청 항목}
+  app.post('/api/manage/reservations', ...manager, (req, res) => {
+    const { userId, approve, ...rest } = v.objectBody(req.body);
+    if (approve !== undefined && typeof approve !== 'boolean') throw bad('approve는 true/false여야 합니다.');
+    const result = reservations.createFor(req.user, v.positiveId(userId), v.reservationInput(rest), { approve: approve ?? true });
+    res.status(201).json(result);
+  });
   // 담당자·관리자: 예약 내역 직접 수정(변경 사유 필수)
   app.patch('/api/manage/reservations/:id', ...manager, (req, res) => {
     const id = v.positiveId(req.params.id);

@@ -116,6 +116,17 @@ export function createReservationService(repo, now = () => new Date()) {
     ? { nightPledgeVersion: NIGHT_PLEDGE.version, nightPledgeAt: now().toISOString() }
     : { nightPledgeVersion: null, nightPledgeAt: null };
 
+  /** 승인(또는 승인 예약 이동) 직후: 같은 강의실·시간의 대기 신청을 안내문과 함께 자동 거절 */
+  function autoRejectOverlaps(actor, reservation, causeHistoryId) {
+    const rejected = [];
+    for (const other of repo.roomOverlaps(reservation.roomId, reservation.date, reservation.startHour, reservation.endHour, ['PENDING'], reservation.id)) {
+      rejected.push(view(repo.setStatus(other.id, 'REJECTED', SLOT_TAKEN_MESSAGE)));
+      repo.addHistory({ reservationId: other.id, actorId: actor.id, action: 'AUTO_REJECT', fromStatus: 'PENDING', toStatus: 'REJECTED',
+        reason: SLOT_TAKEN_MESSAGE, causeHistoryId });
+    }
+    return rejected;
+  }
+
   /** 승인·거절 공통: 담당자 → 존재 → PENDING → 시작 전 */
   function pendingForManager(actor, id) {
     if (!isOperator(actor)) throw forbidden();
@@ -171,6 +182,32 @@ export function createReservationService(repo, now = () => new Date()) {
     },
 
     /**
+     * 담당자·관리자의 예약 등록(신청자 지정): 담당자 → 신청자는 활성 학생·교직원 → 신청자 기준 제재·규칙 검사
+     *   → 신청자 명의로 저장 + APPLY 이력(등록한 담당자, 사유 '담당자·관리자 등록')
+     *   → approve=true면 같은 트랜잭션에서 APPROVED + APPROVE 이력 + 겹치는 대기 신청 자동 거절
+     * 전화·방문 신청이나 공식 행사처럼 담당자가 대신 등록하는 경우입니다.
+     */
+    createFor(actor, ownerId, input, { approve = true } = {}) {
+      if (!isOperator(actor)) throw forbidden();
+      return tx(() => {
+        const owner = repo.user(ownerId);
+        if (!owner) throw missing('신청자');
+        if (owner.status !== 'ACTIVE' || !RESERVER_ROLES.includes(owner.role)) {
+          throw new AppError(400, 'BAD_INPUT', '신청자는 활성 상태의 학생·교직원 계정이어야 합니다.');
+        }
+        assertCanReserve(repo, now, owner.id);
+        const members = checkReservationRules(owner, input);
+        const created = repo.insertReservation({ ...input, userId: owner.id, ...pledgeFields(input) });
+        if (members) repo.setMembers(created.id, members);
+        repo.addHistory({ reservationId: created.id, actorId: actor.id, action: 'APPLY', toStatus: 'PENDING', reason: '담당자·관리자 등록' });
+        if (!approve) return { reservation: view(created), autoRejected: [] };
+        const approved = repo.setStatus(created.id, 'APPROVED');
+        const historyId = repo.addHistory({ reservationId: created.id, actorId: actor.id, action: 'APPROVE', fromStatus: 'PENDING', toStatus: 'APPROVED' });
+        return { reservation: view(approved), autoRejected: autoRejectOverlaps(actor, approved, historyId) };
+      });
+    },
+
+    /**
      * 담당자·관리자 수정: 담당자 → 승인 대기·승인·취소 요청 → 시작 전 → 변경 사유 필수
      *   → 신청자 기준으로 규칙 재검사(대여 대상·학생 시간 한도·본인 중복·이용자 등록·승인 예약과 겹침)
      *   → 저장 + MANAGE_UPDATE 이력(사유) → 승인된 예약을 옮긴 자리와 겹치는 대기 신청은 자동 거절
@@ -195,14 +232,7 @@ export function createReservationService(repo, now = () => new Date()) {
         const historyId = repo.addHistory({
           reservationId: current.id, actorId: actor.id, action: 'MANAGE_UPDATE', fromStatus: current.status, toStatus: current.status, reason,
         });
-        const autoRejected = [];
-        if (OCCUPYING.includes(current.status)) {
-          for (const other of repo.roomOverlaps(updated.roomId, updated.date, updated.startHour, updated.endHour, ['PENDING'], current.id)) {
-            autoRejected.push(view(repo.setStatus(other.id, 'REJECTED', SLOT_TAKEN_MESSAGE)));
-            repo.addHistory({ reservationId: other.id, actorId: actor.id, action: 'AUTO_REJECT', fromStatus: 'PENDING', toStatus: 'REJECTED',
-              reason: SLOT_TAKEN_MESSAGE, causeHistoryId: historyId });
-          }
-        }
+        const autoRejected = OCCUPYING.includes(current.status) ? autoRejectOverlaps(actor, updated, historyId) : [];
         return { reservation: view(updated), autoRejected };
       });
     },
@@ -289,15 +319,7 @@ export function createReservationService(repo, now = () => new Date()) {
         const approved = repo.setStatus(current.id, 'APPROVED');
         const approveHistoryId = repo.addHistory({ reservationId: current.id, actorId: actor.id, action: 'APPROVE', fromStatus: 'PENDING', toStatus: 'APPROVED' });
 
-        const autoRejected = [];
-        for (const other of repo.roomOverlaps(current.roomId, current.date, current.startHour, current.endHour, ['PENDING'], current.id)) {
-          autoRejected.push(view(repo.setStatus(other.id, 'REJECTED', SLOT_TAKEN_MESSAGE)));
-          repo.addHistory({
-            reservationId: other.id, actorId: actor.id, action: 'AUTO_REJECT', fromStatus: 'PENDING', toStatus: 'REJECTED',
-            reason: SLOT_TAKEN_MESSAGE, causeHistoryId: approveHistoryId,
-          });
-        }
-        return { approved: view(approved), autoRejected };
+        return { approved: view(approved), autoRejected: autoRejectOverlaps(actor, approved, approveHistoryId) };
       });
     },
 

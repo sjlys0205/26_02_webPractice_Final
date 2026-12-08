@@ -13,7 +13,7 @@
     <nav>
       <button :class="{ active: tab === 'dashboard' }" @click="go('dashboard')">대시보드</button>
       <button v-if="canReserve" :class="{ active: tab === 'apply' }" @click="go('apply')">예약 신청</button>
-      <button v-if="user" :class="{ active: tab === 'mine' }" @click="go('mine')">내 예약</button>
+      <button v-if="canReserve" :class="{ active: tab === 'mine' }" @click="go('mine')">내 예약</button>
       <button v-if="isManager" :class="{ active: tab === 'manage' }" @click="go('manage')">
         예약 관리<span v-if="pendingCount" class="count">{{ pendingCount }}</span>
       </button>
@@ -62,7 +62,7 @@
             <b>{{ p.label }}</b><small>({{ p.time }})</small>
           </div>
           <div v-for="room in dash.rooms" :key="'c' + room.id + '-' + p.hour"
-               :class="['cell', { night: p.pledgeRequired, past: isPast(p.hour), clickable: canReserve && !isPast(p.hour) && allowedFor(room) }]"
+               :class="['cell', { night: p.pledgeRequired, past: isPast(p.hour), clickable: !isPast(p.hour) && ((canReserve && allowedFor(room)) || isManager) }]"
                :style="{ gridRow: i + 3, gridColumn: colOf(room.id) }"
                @click="pickSlot(room, p.hour)"></div>
         </template>
@@ -88,6 +88,7 @@
       </div>
     </section>
     <p class="hint" v-if="canReserve">빈 칸을 누르면 해당 강의실·시간으로 예약 신청 화면이 열립니다.</p>
+    <p class="hint" v-else-if="isManager">빈 칸을 누르면 해당 강의실·시간으로 신청자를 지정해 예약을 등록할 수 있습니다.</p>
     <p class="hint" v-else-if="!user">예약하려면 로그인하세요. 현황은 로그인 없이 볼 수 있습니다.</p>
   </main>
 
@@ -125,7 +126,7 @@
 
   <!-- ───────── 예약 신청 / 수정 ───────── -->
   <main v-else-if="tab === 'apply'" class="narrow">
-    <h2>{{ editingId ? '예약 수정 #' + editingId : '예약 신청' }}
+    <h2>{{ editingId ? '예약 수정 #' + editingId : proxyCreate ? '예약 등록 (신청자 지정)' : '예약 신청' }}
       <small v-if="manageEdit" class="muted">— {{ manageEdit.name }}({{ roleLabel(manageEdit.role) }}) 님의 예약을 {{ roleLabel(user.role) }}가 수정</small></h2>
     <p v-if="manageEdit" class="muted">신청자 기준으로 규칙을 다시 검사합니다(대여 대상·학생 시간 한도·이용자 등록·승인 예약과 겹침). 승인된 예약을 옮기면 새 시간과 겹치는 대기 신청은 자동 거절됩니다.</p>
     <div v-if="mySanction && mySanction.applied" class="card sanction applied">
@@ -133,6 +134,16 @@
       <span>{{ mySanction.message }}</span>
     </div>
     <form class="card" @submit.prevent="submitReservation">
+      <template v-if="proxyCreate">
+        <label>신청자 <small class="muted">(활성 학생·교직원, 신청자 기준으로 규칙을 검사합니다)</small>
+          <input v-model.trim="applicantSearch" placeholder="이름 또는 학번·사번으로 찾기">
+          <select v-model.number="proxyCreate.userId" required>
+            <option disabled value="">선택하세요 ({{ applicantOptions.length }}명)</option>
+            <option v-for="u in applicantOptions" :key="u.id" :value="u.id">{{ u.name }} ({{ u.memberNo }}) · {{ roleLabel(u.role) }}{{ u.department ? ' · ' + u.department : '' }}</option>
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" v-model="proxyCreate.approve"> 등록과 동시에 승인 <small class="muted">(같은 시간의 대기 신청은 자동 거절)</small></label>
+      </template>
       <label>강의실
         <select v-model.number="form.roomId" required>
           <option disabled value="">선택하세요</option>
@@ -192,8 +203,8 @@
         <input v-model="manageReason" required minlength="2" maxlength="200" placeholder="예: 303호 공사로 306호로 변경">
       </label>
       <div class="actions">
-        <button class="primary" :disabled="busy">{{ editingId ? '수정 저장' : '신청하기' }}</button>
-        <button v-if="editingId" type="button" class="ghost" @click="cancelEdit">취소</button>
+        <button class="primary" :disabled="busy">{{ editingId ? '수정 저장' : proxyCreate ? '등록하기' : '신청하기' }}</button>
+        <button v-if="editingId || proxyCreate" type="button" class="ghost" @click="cancelEdit">취소</button>
       </div>
     </form>
   </main>
@@ -231,6 +242,7 @@
   <main v-else-if="tab === 'manage'">
     <div class="filter-bar">
       <h2>예약 관리</h2>
+      <button class="primary" @click="startProxyCreate()">+ 예약 등록</button>
       <select v-model="manageFilter.status" @change="loadManage">
         <option value="PENDING">승인 대기</option><option value="CANCEL_REQUESTED">취소 요청</option>
         <option value="APPROVED">승인 · 이용 완료</option><option value="NO_SHOW">No-Show</option><option value="REVOKED">승인 취소</option>

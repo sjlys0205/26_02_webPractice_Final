@@ -128,3 +128,5 @@ tr.inactive { opacity: .5; }
 .notice-line { font-size: 0.85em; margin: 4px 0 8px; }
 .sanction-rules { margin-bottom: 12px; }
 .sanction-rules p { margin: 6px 0; }
+label.check { flex-direction: row; align-items: center; gap: 8px; }
+label.check input { width: auto; }
