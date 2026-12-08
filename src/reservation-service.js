@@ -1,0 +1,172 @@
+// 예약 업무 규칙. 모든 변경은 [인증(라우터) → 권한 → 상태·조건 → 저장] 순서로 검사하고
+// 상태 변경과 이력 저장을 하나의 트랜잭션으로 묶습니다.
+import { AppError, conflict, forbidden, invalidState, missing } from './errors.js';
+import { inTransaction } from './transaction.js';
+import { NIGHT_PLEDGE, POLICY, RESERVER_ROLES, SLOT_TAKEN_MESSAGE, displayStatus } from './rules.js';
+import { addDays, hasStarted, kstParts } from './time.js';
+
+const slotTaken = () => conflict('SLOT_TAKEN', SLOT_TAKEN_MESSAGE);
+const tooLate = () => conflict('TOO_LATE', '이미 시작되었거나 지난 예약은 변경할 수 없습니다.');
+
+export function createReservationService(repo, now = () => new Date()) {
+  const tx = work => inTransaction(repo.db, work);
+  const view = reservation => reservation && { ...reservation, displayStatus: displayStatus(reservation, now()) };
+
+  /**
+   * 신청·수정 공통 규칙. 트랜잭션 안에서 호출해 DB의 최신 상태를 기준으로 판단합니다.
+   * @param actor 예약 주인(신청자)
+   * @param input 완성된 예약 값 {roomId, date, startHour, endHour, title, category, headcount, nightPledge}
+   * @param exceptId 수정 중인 예약 자신은 중복 검사에서 제외
+   */
+  function checkReservationRules(actor, input, exceptId = 0) {
+    const room = repo.room(input.roomId);
+    if (!room) throw missing('강의실');
+    if (!room.isActive) throw conflict('ROOM_INACTIVE', '현재 운영하지 않는 강의실입니다.');
+    // ⓪ 대여 가능 대상: 강의실마다 학생·교직원 예약 허용 여부가 다름 (예: 교수회의실은 교직원 전용)
+    const allowed = actor.role === 'STUDENT' ? room.allowStudent : actor.role === 'STAFF' ? room.allowStaff : false;
+    if (!allowed) {
+      const who = room.allowStudent ? '학생' : '교직원';
+      throw new AppError(403, 'ROOM_ROLE_RESTRICTED', `이 강의실은 ${who}만 예약할 수 있습니다.`);
+    }
+
+    // ① 운영 시간: 09~23시, 1시간 단위
+    if (input.startHour < POLICY.openHour || input.endHour > POLICY.nightEndHour || input.startHour >= input.endHour) {
+      throw new AppError(400, 'OUT_OF_HOURS', `이용 시간은 ${POLICY.openHour}시~${POLICY.nightEndHour}시 사이이며, 시작이 종료보다 빨라야 합니다.`);
+    }
+    // ② 18시 이후 이용은 야간 이용 서약서 동의 필수
+    if (input.endHour > POLICY.dayEndHour && input.nightPledge !== true) {
+      throw new AppError(400, 'NIGHT_PLEDGE_REQUIRED', `${POLICY.dayEndHour}시 이후 이용은 야간 이용 서약서에 동의해야 합니다.`);
+    }
+    // ③ 예약 가능 기간: 아직 시작하지 않은 시간 ~ 오늘부터 30일 이내
+    const current = now();
+    if (hasStarted(input.date, input.startHour, current)) throw new AppError(400, 'PAST_TIME', '이미 지났거나 시작된 시간은 예약할 수 없습니다.');
+    const lastDate = addDays(kstParts(current).date, POLICY.maxDaysAhead);
+    if (input.date > lastDate) throw new AppError(400, 'TOO_FAR', `예약은 오늘부터 ${POLICY.maxDaysAhead}일 이내(${lastDate}까지)만 가능합니다.`);
+    // ④ 인원
+    if (input.headcount > room.capacity) throw new AppError(400, 'CAPACITY_EXCEEDED', `이 강의실의 수용 인원은 ${room.capacity}명입니다.`);
+    // ⑤ 본인 중복: 같은 시간에 다른(또는 같은) 강의실 예약이 이미 있음 → 같은 요청 두 번 전송도 여기서 막힘
+    if (repo.userOverlaps(actor.id, input.date, input.startHour, input.endHour, exceptId).length) {
+      throw conflict('DUPLICATE_RESERVATION', '같은 시간에 이미 신청한 예약이 있습니다.');
+    }
+    // ⑥ 신분별 이용 시간: 학생은 하루 합계 3시간, 교직원은 제한 없음
+    if (actor.role === 'STUDENT') {
+      const used = repo.userHoursOnDate(actor.id, input.date, exceptId);
+      const requested = input.endHour - input.startHour;
+      if (used + requested > POLICY.studentMaxHoursPerDay) {
+        throw conflict('HOURS_LIMIT_EXCEEDED',
+          `학생은 하루 최대 ${POLICY.studentMaxHoursPerDay}시간까지 예약할 수 있습니다. (이 날 이미 ${used}시간 신청, 이번 ${requested}시간)`);
+      }
+    }
+    // ⑦ 이미 승인된 예약과 겹치면 신청 단계에서 바로 안내
+    if (repo.roomOverlaps(input.roomId, input.date, input.startHour, input.endHour, 'APPROVED', exceptId).length) throw slotTaken();
+  }
+
+  const pledgeFields = input => input.endHour > POLICY.dayEndHour
+    ? { nightPledgeVersion: NIGHT_PLEDGE.version, nightPledgeAt: now().toISOString() }
+    : { nightPledgeVersion: null, nightPledgeAt: null };
+
+  /** 승인·거절 공통: 담당자 → 존재 → PENDING → 시작 전 */
+  function pendingForManager(actor, id) {
+    if (actor.role !== 'MANAGER') throw forbidden();
+    const reservation = repo.reservation(id);
+    if (!reservation) throw missing('예약');
+    if (reservation.status !== 'PENDING') throw invalidState(`'${reservation.status}' 상태의 예약은 처리할 수 없습니다. 승인 대기 상태만 승인·거절할 수 있습니다.`);
+    if (hasStarted(reservation.date, reservation.startHour, now())) throw tooLate();
+    return reservation;
+  }
+
+  return {
+    view,
+
+    /** 신청: STUDENT·STAFF → 규칙 검사 → PENDING 저장 + APPLY 이력 */
+    apply(actor, input) {
+      if (!RESERVER_ROLES.includes(actor.role)) throw forbidden();
+      return view(tx(() => {
+        checkReservationRules(actor, input);
+        const created = repo.insertReservation({ ...input, userId: actor.id, ...pledgeFields(input) });
+        repo.addHistory({ reservationId: created.id, actorId: actor.id, action: 'APPLY', toStatus: 'PENDING' });
+        return created;
+      }));
+    },
+
+    /** 수정: 본인 → PENDING·시작 전 → 기존 값과 합쳐 규칙 재검사 → 저장 + UPDATE 이력 */
+    update(actor, id, patch) {
+      return view(tx(() => {
+        const current = repo.reservation(id);
+        if (!current) throw missing('예약');
+        if (current.userId !== actor.id) throw forbidden();
+        if (current.status !== 'PENDING') throw invalidState('승인 대기 중인 예약만 수정할 수 있습니다.');
+        if (hasStarted(current.date, current.startHour, now())) throw tooLate();
+        // 수정 시점의 신분 기준으로 다시 검사합니다(신분 변경 이후 수정하는 경우 포함).
+        const merged = {
+          roomId: current.roomId, date: current.date, startHour: current.startHour, endHour: current.endHour,
+          title: current.title, category: current.category, headcount: current.headcount,
+          nightPledge: current.nightPledgeVersion !== null,
+          ...patch,
+        };
+        checkReservationRules(actor, merged, current.id);
+        const updated = repo.updateReservation(current.id, { ...merged, ...pledgeFields(merged) });
+        repo.addHistory({ reservationId: current.id, actorId: actor.id, action: 'UPDATE', fromStatus: 'PENDING', toStatus: 'PENDING' });
+        return updated;
+      }));
+    },
+
+    /** 취소: 본인 → PENDING·APPROVED → 시작 전 → CANCELLED + CANCEL 이력 */
+    cancel(actor, id) {
+      return view(tx(() => {
+        const current = repo.reservation(id);
+        if (!current) throw missing('예약');
+        if (current.userId !== actor.id) throw forbidden();
+        if (!['PENDING', 'APPROVED'].includes(current.status)) throw invalidState('이미 종료된 예약입니다.');
+        if (hasStarted(current.date, current.startHour, now())) throw tooLate();
+        const cancelled = repo.setStatus(current.id, 'CANCELLED');
+        repo.addHistory({ reservationId: current.id, actorId: actor.id, action: 'CANCEL', fromStatus: current.status, toStatus: 'CANCELLED' });
+        return cancelled;
+      }));
+    },
+
+    /**
+     * 승인: 담당자 → PENDING·시작 전 → 강의실 운영 중 → (트랜잭션 안에서) 승인 예약과 겹침 재확인
+     *   → ① APPROVED + APPROVE 이력 ② 겹치는 PENDING 전부 REJECTED(안내문) + AUTO_REJECT 이력
+     * ①②는 하나의 트랜잭션입니다. 어느 단계에서 실패해도 전체가 되돌아갑니다.
+     */
+    approve(actor, id) {
+      return tx(() => {
+        const current = pendingForManager(actor, id);
+        if (!repo.room(current.roomId).isActive) throw conflict('ROOM_INACTIVE', '운영하지 않는 강의실의 예약은 승인할 수 없습니다.');
+        if (repo.roomOverlaps(current.roomId, current.date, current.startHour, current.endHour, 'APPROVED', current.id).length) throw slotTaken();
+
+        const approved = repo.setStatus(current.id, 'APPROVED');
+        const approveHistoryId = repo.addHistory({ reservationId: current.id, actorId: actor.id, action: 'APPROVE', fromStatus: 'PENDING', toStatus: 'APPROVED' });
+
+        const autoRejected = [];
+        for (const other of repo.roomOverlaps(current.roomId, current.date, current.startHour, current.endHour, 'PENDING', current.id)) {
+          autoRejected.push(view(repo.setStatus(other.id, 'REJECTED', SLOT_TAKEN_MESSAGE)));
+          repo.addHistory({
+            reservationId: other.id, actorId: actor.id, action: 'AUTO_REJECT', fromStatus: 'PENDING', toStatus: 'REJECTED',
+            reason: SLOT_TAKEN_MESSAGE, causeHistoryId: approveHistoryId,
+          });
+        }
+        return { approved: view(approved), autoRejected };
+      });
+    },
+
+    /** 거절: 담당자 → PENDING·시작 전 → REJECTED(사유) + REJECT 이력 */
+    reject(actor, id, reason) {
+      return view(tx(() => {
+        const current = pendingForManager(actor, id);
+        const rejected = repo.setStatus(current.id, 'REJECTED', reason);
+        repo.addHistory({ reservationId: current.id, actorId: actor.id, action: 'REJECT', fromStatus: 'PENDING', toStatus: 'REJECTED', reason });
+        return rejected;
+      }));
+    },
+
+    /** 상세·이력 조회 권한: 본인 또는 담당자 */
+    readable(actor, id) {
+      const reservation = repo.reservation(id);
+      if (!reservation) throw missing('예약');
+      if (reservation.userId !== actor.id && actor.role !== 'MANAGER') throw forbidden();
+      return view(reservation);
+    },
+  };
+}

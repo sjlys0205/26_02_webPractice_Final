@@ -1,0 +1,54 @@
+// 시연·채점용 예시 예약을 오늘부터 3일간 넣습니다. (이미 넣은 날짜는 건너뜀)
+// 시연 데이터이므로 "지난 시간 신청 불가" 규칙을 거치지 않고 저장하지만,
+// 같은 시간 이중 승인은 DB 트리거가 그대로 막습니다.
+import { defaultDbPath, openDb } from '../src/db.js';
+import { kstParts, addDays } from '../src/time.js';
+import { inTransaction } from '../src/transaction.js';
+
+const db = openDb(process.env.DB_PATH || defaultDbPath);
+const userId = email => db.prepare('SELECT id FROM users WHERE email = ?').get(email)?.id;
+const roomId = name => db.prepare('SELECT id FROM rooms WHERE name = ?').get(name)?.id;
+const staff = userId('staff@campus.test'), s1 = userId('student1@campus.test'), s2 = userId('student2@campus.test'), manager = userId('manager@campus.test');
+
+// [강의실, 시작, 종료, 명칭, 구분, 인원, 신청자, 상태]
+const plan = [
+  ['110호(금당홀)', 9, 11, '관리1(2)', 'CLASS', 60, staff, 'APPROVED'],
+  ['303호', 9, 12, '연구세미나2', 'SEMINAR', 25, staff, 'APPROVED'],
+  ['306호', 9, 12, '간호정보', 'CLASS', 35, staff, 'APPROVED'],
+  ['A141', 9, 11, '중환자(1)', 'CLASS', 50, staff, 'APPROVED'],
+  ['A141', 11, 13, '중환자(2)', 'CLASS', 50, staff, 'APPROVED'],
+  ['A241', 9, 12, '근거기반(1)', 'SEMINAR', 40, staff, 'APPROVED'],
+  ['303호', 13, 16, '양적연구', 'SEMINAR', 25, staff, 'APPROVED'],
+  ['409호(멀티미디어실)', 13, 16, '질적연구', 'MEETING', 20, staff, 'APPROVED'],
+  ['302호(세미나실2)', 14, 16, '캡스톤 스터디', 'STUDY', 6, s1, 'APPROVED'],
+  ['304호(세미나실3)', 19, 22, '동아리 정기모임', 'EVENT', 10, staff, 'APPROVED'],
+  ['301호(교수회의실)', 15, 17, '학과 교수회의', 'MEETING', 12, staff, 'APPROVED'],
+  ['그룹스터디룸 A', 10, 13, '토익 스터디', 'STUDY', 5, s2, 'APPROVED'],
+  ['306호', 16, 18, '알고리즘 스터디', 'STUDY', 8, s1, 'PENDING'],
+  ['306호', 17, 18, '프로젝트 회의', 'MEETING', 5, s2, 'PENDING'],
+];
+
+const today = kstParts(new Date()).date;
+const insert = db.prepare(`INSERT INTO reservations (room_id, user_id, date, start_hour, end_hour, title, category, headcount, status,
+  night_pledge_version, night_pledge_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+const history = db.prepare(`INSERT INTO reservation_history (reservation_id, actor_id, action, from_status, to_status) VALUES (?, ?, ?, ?, ?)`);
+let added = 0;
+for (let d = 0; d < 3; d++) {
+  const date = addDays(today, d);
+  if (db.prepare('SELECT COUNT(*) AS n FROM reservations WHERE date = ?').get(date).n) { console.log(`${date}: 이미 예약이 있어 건너뜀`); continue; }
+  inTransaction(db, () => {
+    for (const [room, start, end, title, category, headcount, user, status] of plan) {
+      const night = end > 19;
+      const id = Number(insert.run(roomId(room), user, date, start, end, title, category, headcount, 'PENDING',
+        night ? '2026-12-v1' : null, night ? new Date().toISOString() : null).lastInsertRowid);
+      history.run(id, user, 'APPLY', null, 'PENDING');
+      if (status === 'APPROVED') {
+        db.prepare("UPDATE reservations SET status = 'APPROVED' WHERE id = ?").run(id);
+        history.run(id, manager, 'APPROVE', 'PENDING', 'APPROVED');
+      }
+      added++;
+    }
+  });
+}
+db.close();
+console.log(`시연 예약 ${added}건을 추가했습니다.`);

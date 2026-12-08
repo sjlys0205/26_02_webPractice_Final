@@ -1,0 +1,14 @@
+node_modules/
+data/*
+!data/.gitkeep
+.env
+.DS_Store
+*.log
+coverage/
+
+# 수업 자료·실습 코드(참고용, 저장소에 올리지 않음)
+practiceCode/
+Term_Project_안내문.pdf
+
+# 참고용 대시보드 예시 이미지(학교 시간표 캡처)
+dashboard_example.jpg
