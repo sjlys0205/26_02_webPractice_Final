@@ -9,7 +9,7 @@ import { createUserService } from './user-service.js';
 import { createViolationService } from './violation-service.js';
 import { createUsageService } from './usage-service.js';
 import { AppError, bad, missing } from './errors.js';
-import { ACCOUNT_STATUSES, CATEGORIES, AGREEMENTS, POLICY, ROLES, ROOM_TYPES, STATUSES, VIOLATION_TYPES, periods, MEMBER_ROOM_TYPES, SANCTION_KINDS, SANCTION_TRACKS, OPERATOR_ROLES } from './rules.js';
+import { ACCOUNT_STATUSES, CATEGORIES, AGREEMENTS, POLICY, ROLES, ROOM_TYPES, STATUSES, VIOLATION_TYPES, periods, MEMBER_ROOM_TYPES, SANCTION_KINDS, SANCTION_TRACKS, OPERATOR_ROLES, CHECK_IN_ROOM_TYPES } from './rules.js';
 import { kstParts } from './time.js';
 import * as v from './validate.js';
 
@@ -47,7 +47,7 @@ export function createApp({ db, secret, now = () => new Date(), wrapRepo = repo 
   app.get('/api/policies', (_req, res) => res.json({
     ...POLICY, today: kstParts(now()).date, periods: periods(), agreements: AGREEMENTS, categories: CATEGORIES, roles: ROLES, statuses: STATUSES,
     roomTypes: ROOM_TYPES, accountStatuses: ACCOUNT_STATUSES, violationTypes: VIOLATION_TYPES,
-    memberRoomTypes: MEMBER_ROOM_TYPES, sanctionTracks: SANCTION_TRACKS, sanctionKinds: SANCTION_KINDS,
+    memberRoomTypes: MEMBER_ROOM_TYPES, checkInRoomTypes: CHECK_IN_ROOM_TYPES, sanctionTracks: SANCTION_TRACKS, sanctionKinds: SANCTION_KINDS,
   }));
   app.get('/api/dashboard', (req, res) => {
     const date = req.query.date === undefined ? kstParts(now()).date : v.date(req.query.date);
@@ -125,7 +125,7 @@ export function createApp({ db, secret, now = () => new Date(), wrapRepo = repo 
     const reason = req.body.reason === undefined || req.body.reason === '' ? null : v.text(req.body.reason, '사유', 2, 200);
     res.json(usage.change(req.user, id, req.body.status, reason));
   });
-  // 학생 이용 확인 (이용 시작 10분 전 ~ 20분 후)
+  // 체크인 (학생의 스터디룸·세미나실 예약, 이용 시작 10분 전 ~ 20분 후)
   app.post('/api/reservations/:id/check-in', login, (req, res) => {
     v.emptyBody(req.body);
     res.json(usage.checkIn(req.user, v.positiveId(req.params.id)));

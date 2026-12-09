@@ -102,7 +102,7 @@ createApp({
   },
 
   async mounted() {
-    setInterval(() => { this.clock = Date.now(); }, 15 * 1000); // 이용 확인 버튼 표시 시간 갱신
+    setInterval(() => { this.clock = Date.now(); }, 15 * 1000); // 체크인 버튼 표시 시간 갱신
     this.policies = await this.api('/api/policies');
     this.dashDate = this.policies.today;
     this.form = this.blankForm();
@@ -135,7 +135,7 @@ createApp({
     roleLabel(role) { return { STUDENT: '학생', STAFF: '교직원', MANAGER: '담당자', ADMIN: '관리자' }[role] || role; },
     actionLabel(action) {
       return { APPLY: '신청', UPDATE: '수정', CANCEL: '취소', APPROVE: '승인', REJECT: '거절', AUTO_REJECT: '자동 거절', ROOM_CLOSED: '강의실 운영 중지',
-        CHECK_IN: '이용 확인', AUTO_COMPLETE: '자동 이용 완료', AUTO_NO_SHOW: '자동 예약부도', USAGE_CHANGE: '이용 상태 변경',
+        CHECK_IN: '체크인', AUTO_COMPLETE: '자동 이용 완료', AUTO_NO_SHOW: '자동 예약부도', USAGE_CHANGE: '이용 상태 변경',
         CANCEL_REQUEST: '취소 요청', CANCEL_APPROVE: '승인 취소', CANCEL_DENY: '취소 요청 반려', NO_SHOW: '예약부도(No-Show)', SANCTION: '제재로 취소',
         MANAGE_UPDATE: '담당자 수정' }[action] || action;
     },
@@ -285,7 +285,7 @@ createApp({
       if (this.manageEdit) return this.submitManageEdit(body);
       if (this.proxyCreate) return this.submitProxyCreate(body);
       // 이용자 본인의 신청·수정: 저장 직전에 신분·주간/야간에 맞는 이용 규정 동의를 받음
-      const kind = `${this.isNight ? 'NIGHT' : 'DAY'}_${this.user.role === 'STUDENT' ? 'STUDENT' : 'STAFF'}`;
+      const kind = `${this.isNight ? 'NIGHT' : 'DAY'}${this.checkInTarget({ userRole: this.user.role, roomType: this.selectedRoom?.roomType, enteredBy: null }) ? '_CHECKIN' : ''}`;
       this.agreeDialog = { agreement: this.policies.agreements[kind], body };
     },
     /** 동의 → 저장 실행 */
@@ -433,22 +433,24 @@ createApp({
         ? '예약부도(No-Show)로 변경하고 위반을 기록했습니다.' + this.sanctionResult(result.violation)
         : '이용 완료로 변경했습니다.' + (result.voidedViolation ? ` 예약부도 위반을 철회했습니다${result.liftedSanctions.length ? `(제재 ${result.liftedSanctions.length}건 해제)` : ''}.` : ''));
     },
-    /** 학생 이용 확인: 이용 시작 10분 전 ~ 20분 후 */
+    /** 체크인 대상: 학생이 직접 신청한 스터디룸·세미나실 예약 (그 밖은 시작 5분 후 자동 이용 완료) */
+    checkInTarget(r) { return r.userRole === 'STUDENT' && (this.policies.checkInRoomTypes || []).includes(r.roomType) && !r.enteredBy; },
+    /** 체크인 가능 시간: 이용 시작 10분 전 ~ 20분 후 */
     checkInWindow(r) {
       const start = new Date(`${r.date}T${String(r.startHour).padStart(2, '0')}:00:00+09:00`).getTime();
       return { opens: start - this.policies.checkInOpensBefore * 60e3, closes: start + this.policies.checkInClosesAfter * 60e3 };
     },
     canCheckIn(r) {
-      if (r.status !== 'APPROVED' || this.user?.role !== 'STUDENT') return false;
+      if (r.status !== 'APPROVED' || !this.checkInTarget({ ...r, userRole: this.user?.role })) return false;
       const { opens, closes } = this.checkInWindow(r);
       return this.clock >= opens && this.clock < closes;
     },
-    needsCheckIn(r) { return r.status === 'APPROVED' && this.user?.role === 'STUDENT' && this.clock < this.checkInWindow(r).closes; },
+    needsCheckIn(r) { return r.status === 'APPROVED' && this.checkInTarget({ ...r, userRole: this.user?.role }) && this.clock < this.checkInWindow(r).closes; },
     async checkIn(r) {
       await this.run(async () => {
         await this.api(`/api/reservations/${r.id}/check-in`, { method: 'POST' });
         await this.loadMine();
-      }, '이용 확인되었습니다. 이용 완료로 처리됩니다.');
+      }, '체크인되었습니다. 이용 완료로 처리됩니다.');
     },
     openViolation(r) {
       this.violationTarget = r;

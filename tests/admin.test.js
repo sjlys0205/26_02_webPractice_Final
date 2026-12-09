@@ -99,7 +99,7 @@ test('E02 승인된 예약 이동: 승인 예약과 겹치면 409, 옮긴 자리
   const rejected = (await f.apply('student2', { date: '2026-12-12' })).data;
   await f.act('manager', rejected.id, 'reject', { reason: '불가' });
   assert.equal((await manageEdit(f, rejected.id, { startHour: 13, endHour: 14, reason: '재조정' })).status, 409, '거절된 예약은 수정 불가');
-  f.setNow(`${TOMORROW}T10:10:00+09:00`);
+  f.setNow(`${TOMORROW}T10:03:00+09:00`);   // 시작 후(자동 이용 완료 전)
   assert.equal((await manageEdit(f, a.id, { startHour: 13, endHour: 15, reason: '늦은 변경' })).data.code, 'TOO_LATE');
 });
 
@@ -148,7 +148,7 @@ test('E05 담당부서 입력: 신청자가 제재 중이어도 등록 가능, �
   const f = await fixture(t);
   const a = (await f.apply('student1', { date: '2026-12-10', startHour: 11, endHour: 12 })).data;
   await f.act('manager', a.id, 'approve');
-  assert.equal((await f.checkIn('student1', a.id)).data.status, 'COMPLETED', '이용 확인');
+  // 일반 강의실 학생 예약 → 시작 5분 후 자동 이용 완료 (다음 요청에서 처리)
   f.setNow('2026-12-10T12:10:00+09:00');
   const record = body => f.request(`/api/reservations/${a.id}/violations`, { token: f.tokens.manager, method: 'POST', body });
   await record({ type: 'POOR_CLEANUP' });

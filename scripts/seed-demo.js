@@ -14,7 +14,7 @@ const userId = email => db.prepare('SELECT id FROM users WHERE email = ?').get(e
 const roomId = name => db.prepare('SELECT id FROM rooms WHERE name = ?').get(name)?.id;
 const staff = userId('staff1@campus.test'), s1 = userId('student1@campus.test'), s2 = userId('student2@campus.test'), manager = userId('manager@campus.test');
 // 시연 예약도 신청자가 이용 규정에 동의한 것으로 기록
-const agreementVersion = (user, end) => { const a = agreementFor(user === staff ? 'STAFF' : 'STUDENT', end); return `${a.kind}/${a.version}`; };
+const agreementVersion = (user, end, roomType) => { const a = agreementFor(user === staff ? 'STAFF' : 'STUDENT', end, roomType); return `${a.kind}/${a.version}`; };
 const [s3, s4, s5, s6] = [3, 4, 5, 6].map(n => userId(`student${n}@campus.test`));
 const repo = createRepository(db);
 const now = () => new Date();
@@ -50,7 +50,7 @@ for (let d = 0; d < 3; d++) {
   inTransaction(db, () => {
     for (const [room, start, end, title, category, headcount, user, status] of plan) {
       const id = Number(insert.run(roomId(room), user, date, start, end, title, category, headcount, 'PENDING',
-        agreementVersion(user, end), new Date().toISOString()).lastInsertRowid);
+        agreementVersion(user, end, db.prepare('SELECT room_type FROM rooms WHERE id = ?').get(roomId(room)).room_type), new Date().toISOString()).lastInsertRowid);
       history.run(id, user, 'APPLY', null, 'PENDING');
       if (['302호(세미나실2)', '304호(세미나실3)', '그룹스터디룸 A'].includes(room)) repo.setMembers(id, membersOf[user]);
       if (status === 'APPROVED') {

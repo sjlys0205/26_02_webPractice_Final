@@ -90,23 +90,25 @@ test('R06 이용 규정 동의: 모든 신청에 필수, 신분 × 주간·야�
   assert.equal((await f.apply('staff', { agreement: 'yes' })).status, 400, '동의 여부는 true/false');
   assert.equal(f.count(), 0);
 
+  const study = { roomId: 11, companions: [{ name: '최학생', memberNo: '202600003' }, { name: '정학생', memberNo: '202600004' }] };
   const kinds = [
-    ['staff', 9, 11, 'DAY_STAFF'],
-    ['staff', 18, 20, 'NIGHT_STAFF'],
-    ['student1', 17, 19, 'DAY_STUDENT'],   // 10교시(18:00~18:50)에 끝나면 주간
-    ['student2', 19, 21, 'NIGHT_STUDENT'],
+    ['staff', 9, 11, {}, 'DAY'],
+    ['staff', 18, 20, {}, 'NIGHT'],
+    ['student1', 17, 19, {}, 'DAY'],              // 학생의 일반 강의실, 10교시(18:00~18:50)에 끝나면 일반
+    ['student1', 9, 10, study, 'DAY_CHECKIN'],    // 학생의 스터디룸·세미나실 → 체크인 안내 포함
+    ['student2', 19, 21, study, 'NIGHT_CHECKIN'],
   ];
-  for (const [who, startHour, endHour, kind] of kinds) {
-    const ok = await f.apply(who, { roomId: 4, startHour, endHour, headcount: 2 });
+  for (const [who, startHour, endHour, extra, kind] of kinds) {
+    const ok = await f.apply(who, { roomId: 4, startHour, endHour, headcount: 2, ...extra });
     assert.equal(ok.status, 201, kind);
     assert.match(f.row(ok.data.id).agreement_version, new RegExp(`^${kind}/`));
     assert.ok(f.row(ok.data.id).agreed_at);
   }
   const policies = (await f.request('/api/policies')).data;
-  assert.deepEqual(Object.keys(policies.agreements).sort(), ['DAY_STAFF', 'DAY_STUDENT', 'NIGHT_STAFF', 'NIGHT_STUDENT']);
-  assert.ok(policies.agreements.DAY_STUDENT.rules.some(r => r.note?.includes('체크인')), '학생 동의서에만 체크인 안내');
-  assert.ok(!policies.agreements.DAY_STAFF.rules.some(r => r.note));
-  assert.ok(policies.agreements.NIGHT_STAFF.rules.some(r => r.text.includes('소음')) && !policies.agreements.DAY_STAFF.rules.some(r => r.text.includes('소음')));
+  assert.deepEqual(Object.keys(policies.agreements).sort(), ['DAY', 'DAY_CHECKIN', 'NIGHT', 'NIGHT_CHECKIN']);
+  assert.ok(policies.agreements.DAY_CHECKIN.rules.some(r => r.note?.includes('체크인')), '체크인 대상 동의서에만 체크인 안내');
+  assert.ok(!policies.agreements.DAY.rules.some(r => r.note) && !policies.agreements.NIGHT.rules.some(r => r.note));
+  assert.ok(policies.agreements.NIGHT.rules.some(r => r.text.includes('소음')) && !policies.agreements.DAY.rules.some(r => r.text.includes('소음')));
 });
 
 test('R17 대여 가능 대상: 교직원 전용 강의실에 학생 신청 403, 학생 전용 스터디룸에 교직원 신청 403', async t => {
@@ -213,14 +215,16 @@ test('R13 상태: 취소된 예약 승인 409, 거절된 예약 취소 409, 승�
   assert.equal(f.snapshot(), before);
 });
 
-test('R14 시간 경과: 시작된 예약은 취소·승인 불가, 이용 확인한 예약은 이용 완료, 처리되지 않은 대기 신청은 기한 만료', async t => {
+test('R14 시간 경과: 시작된 예약은 취소·승인 불가, 시작 5분 후 자동 이용 완료, 처리되지 않은 대기 신청은 기한 만료', async t => {
   const f = await fixture(t);
   const a = await f.apply('student1', { date: '2026-12-10', startHour: 11, endHour: 12 });
   const b = await f.apply('student2', { date: '2026-12-10', startHour: 13, endHour: 14 });
   await f.act('manager', a.data.id, 'approve');
-  f.setNow('2026-12-10T11:10:00+09:00');
+  f.setNow('2026-12-10T11:03:00+09:00');
   assert.equal((await f.act('student1', a.data.id, 'cancel')).data.code, 'TOO_LATE');
-  assert.equal((await f.checkIn('student1', a.data.id, '2026-12-10T11:10:00+09:00')).data.status, 'COMPLETED', '이용 확인 → 이용 완료');
+  f.setNow('2026-12-10T11:05:00+09:00');
+  await f.request('/api/health');
+  assert.equal(f.row(a.data.id).status, 'COMPLETED', '일반 강의실 학생 예약 → 시작 5분 후 자동 이용 완료');
   f.setNow('2026-12-10T13:00:00+09:00');
   assert.equal((await f.act('manager', b.data.id, 'approve')).data.code, 'TOO_LATE');
   const mine = await f.request('/api/reservations/mine', { token: f.tokens.student1 });
@@ -253,5 +257,5 @@ test('R16 수정: 수정도 신청과 같은 규칙을 다시 검사하고, 이�
   assert.equal((await raw({})).status, 400);
   assert.deepEqual([f.row(a.data.id).start_hour, f.row(a.data.id).end_hour], [9, 10]);
   assert.equal((await patch({ startHour: 19, endHour: 21 })).status, 200);
-  assert.match(f.row(a.data.id).agreement_version, /^NIGHT_STUDENT\//, '야간으로 옮기면 야간 동의서로 기록');
+  assert.match(f.row(a.data.id).agreement_version, /^NIGHT\//, '야간으로 옮기면 야간 동의서로 기록');
 });

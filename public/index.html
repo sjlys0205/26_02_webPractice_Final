@@ -227,10 +227,10 @@
             <td>{{ r.location }} {{ r.roomName }}</td><td>{{ r.title }} <span v-if="r.enteredBy" class="tag office">담당부서 입력</span><div v-if="r.members && r.members.length" class="reason">이용자: {{ memberNames(r) }}</div></td><td>{{ r.headcount }}</td>
             <td><span :class="['status', 'st-' + r.displayStatus]">{{ policies.statuses[r.displayStatus] }}</span>
               <div v-if="r.rejectReason" class="reason">{{ r.rejectReason }}</div>
-              <div v-if="r.checkedInAt" class="reason">이용 확인 {{ kstTime(r.checkedInAt) }}</div>
-              <div v-else-if="needsCheckIn(r)" class="reason warn">시작 {{ policies.checkInOpensBefore }}분 전~{{ policies.checkInClosesAfter }}분 후 [이용 확인] 필요 (미확인 시 예약부도)</div></td>
+              <div v-if="r.checkedInAt" class="reason">체크인 {{ kstTime(r.checkedInAt) }}</div>
+              <div v-else-if="needsCheckIn(r)" class="reason warn">시작 {{ policies.checkInOpensBefore }}분 전~{{ policies.checkInClosesAfter }}분 후 [체크인] 필요 (미체크인 시 예약부도)</div></td>
             <td class="actions">
-              <button v-if="canCheckIn(r)" class="primary" @click="checkIn(r)" :disabled="busy">이용 확인</button>
+              <button v-if="canCheckIn(r)" class="primary" @click="checkIn(r)" :disabled="busy">체크인</button>
               <button v-if="r.displayStatus === 'PENDING' && !r.enteredBy" class="ghost" @click="startEdit(r)">수정</button>
               <button v-if="r.displayStatus === 'PENDING' && !r.enteredBy" class="danger" @click="cancel(r)" :disabled="busy">취소</button>
               <button v-if="r.displayStatus === 'APPROVED' && !isStarted(r) && !r.enteredBy" class="danger" @click="cancel(r)" :disabled="busy">취소 요청</button>

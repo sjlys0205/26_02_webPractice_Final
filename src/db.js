@@ -67,7 +67,7 @@ CREATE TABLE IF NOT EXISTS reservations (
   agreement_version    TEXT,   -- 동의한 이용 규정 "종류/버전" (예: NIGHT_STUDENT/2026-12-v1), 담당부서 입력은 NULL
   agreed_at            TEXT,
   cancel_requested_at  TEXT,                     -- 승인 예약의 취소 요청 시각(당일 취소 판단 근거)
-  checked_in_at        TEXT,                     -- 학생 이용 확인 시각(이용 시작 10분 전~20분 후)
+  checked_in_at        TEXT,                     -- 체크인 시각(학생의 스터디룸·세미나실 예약, 시작 10분 전~20분 후)
   entered_by           INTEGER REFERENCES users(id), -- 담당부서 입력: 신청자 대신 등록한 담당자·관리자 (이용자 신청이면 NULL)
   created_at           TEXT NOT NULL DEFAULT ${NOW},
   updated_at           TEXT NOT NULL DEFAULT ${NOW},

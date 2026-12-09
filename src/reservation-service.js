@@ -133,11 +133,11 @@ export function createReservationService(repo, now = () => new Date()) {
 
   /**
    * 이용 규정 동의: 이용자 본인의 신청·수정은 매번 동의(agreement: true)가 있어야 저장합니다.
-   * 동의서는 신분(학생·교직원) × 주간·야간으로 나뉘며, 동의한 종류/버전과 시각을 예약에 남깁니다.
+   * 동의서는 일반·야간 × 체크인 대상(학생의 스터디룸·세미나실 예약) 여부로 나뉘며, 동의한 종류/버전과 시각을 예약에 남깁니다.
    */
   function agreementFields(actor, input) {
     if (input.agreement !== true) throw new AppError(400, 'AGREEMENT_REQUIRED', AGREEMENT_REQUIRED_MESSAGE);
-    const { kind, version } = agreementFor(actor.role, input.endHour);
+    const { kind, version } = agreementFor(actor.role, input.endHour, repo.room(input.roomId)?.roomType);
     return { agreementVersion: `${kind}/${version}`, agreedAt: now().toISOString() };
   }
 

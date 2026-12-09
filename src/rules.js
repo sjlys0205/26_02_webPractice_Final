@@ -8,10 +8,10 @@ export const POLICY = Object.freeze({
   nightEndHour: 23,         // 야간 이용 종료(마지막 예약 종료 시각)
   maxDaysAhead: 30,         // 오늘부터 30일 이내
   studentMaxHoursPerDay: 3, // 학생: 같은 날 대기+승인 예약 합계
-  // 이용 확인·예약부도 처리 기준 (분)
-  checkInOpensBefore: 10,   // 학생: 이용 시작 10분 전부터 [이용 확인] 가능
-  checkInClosesAfter: 20,   // 학생: 이용 시작 20분 후까지 확인하지 않으면 자동 예약부도
-  staffAutoComplete: 5,     // 교직원: 이용 시작 5분 후 자동 이용 완료
+  // 체크인·예약부도 처리 기준 (분) — 체크인 대상: 학생이 신청한 스터디룸·세미나실 예약
+  checkInOpensBefore: 10,   // 체크인 대상: 이용 시작 10분 전부터 [체크인] 가능
+  checkInClosesAfter: 20,   // 체크인 대상: 이용 시작 20분 후까지 체크인하지 않으면 자동 예약부도
+  autoCompleteAfter: 5,     // 그 밖의 예약: 이용 시작 5분 후 자동 이용 완료
 });
 
 export const ROLES = Object.freeze({ STUDENT: '학생', STAFF: '교직원', MANAGER: '담당자', ADMIN: '관리자' });
@@ -39,7 +39,7 @@ export const STATUSES = Object.freeze({
   PENDING: '승인 대기',
   APPROVED: '승인',
   CANCEL_REQUESTED: '취소 요청',   // 승인된 예약을 이용자가 취소 요청 → 담당자 처리 대기 (자리는 계속 점유)
-  COMPLETED: '이용 완료',          // 학생: 이용 확인 / 교직원: 시작 5분 후 자동 / 담당자 변경
+  COMPLETED: '이용 완료',          // 체크인 대상: 체크인 / 그 밖: 시작 5분 후 자동 / 담당자 변경
   REVOKED: '승인 취소',            // 담당자가 취소 요청을 승인했거나 강의실 운영 중지로 승인이 취소됨
   NO_SHOW: '예약부도(No-Show)',            // 승인된 예약을 별도 통보 없이 이용하지 않음(담당자 확인)
   REJECTED: '거절',
@@ -94,26 +94,30 @@ export const MEMBER_NO = Object.freeze({ STUDENT: { label: '학번', pattern: /^
 export const MEMBER_ROOM_TYPES = ['SEMINAR', 'STUDY'];
 export const minMembers = capacity => Math.ceil(capacity / 2);
 
+// 체크인 대상: 학생이 직접 신청한 스터디룸·세미나실 예약 (담당부서 입력 제외). 그 밖의 예약은 시작 5분 후 자동 이용 완료
+export const CHECK_IN_ROOM_TYPES = ['SEMINAR', 'STUDY'];
+export const requiresCheckIn = (role, roomType, enteredBy = null) =>
+  role === 'STUDENT' && CHECK_IN_ROOM_TYPES.includes(roomType) && enteredBy === null;
+
 // 겹치는 예약을 승인할 때 자동 거절되는 신청자, 이미 승인된 시간에 신청한 사용자에게 보여 주는 안내문
 export const SLOT_TAKEN_MESSAGE =
   '이미 예약된 내용이 있습니다. 공식 행사 등으로 이용이 필요한 경우 담당 부서에 문의해주세요.';
 
 // 이용 규정 동의서: 모든 이용자 신청·수정 직전에 동의를 받습니다. 신분(학생·교직원) × 주간·야간(19시 이후로 이어지는 예약) 4종
-const AGREEMENT_VERSION = '2026-12-v1';
+const AGREEMENT_VERSION = '2026-12-v2';
 const ladderText = track => SANCTION_TRACKS[track].ladder
   .map((step, i) => `${i + 1}회 ${step.kind === 'RESTRICTION' ? `${step.days}일 예약 제한` : step.kind === 'WARNING' ? '경고' : '영구 이용정지'}`)
   .join(' · ');
-function buildAgreement(role, night) {
-  const student = role === 'STUDENT';
+function buildAgreement(checkIn, night) {
   return Object.freeze({
-    kind: `${night ? 'NIGHT' : 'DAY'}_${student ? 'STUDENT' : 'STAFF'}`,
+    kind: `${night ? 'NIGHT' : 'DAY'}${checkIn ? '_CHECKIN' : ''}`,
     version: AGREEMENT_VERSION,
-    title: `${night ? '야간예약' : '일반예약'} 이용 규정 (${student ? '학생' : '교직원'})`,
+    title: `${night ? '야간예약' : '일반예약'} 이용 규정${checkIn ? ' (스터디룸·세미나실 학생 예약)' : ''}`,
     intro: '신청자는 아래 사항을 준수하여야 합니다.',
     rules: [
       { text: '대여가 승인된 내용에 대하여 변동이 생긴 경우 즉시 담당부서에 통보하거나 신청 내용을 변경하여 대여 현황이 현행화 되도록 하여야 합니다.' },
       { text: '대여가 승인된 경우 해당 공간을 승인된 내용에 맞춰 실제 이용을 하여야 합니다.',
-        note: student ? '(이용시작시간-10분~이용시작시간+20분 이내 예약 페이지에서 체크인 버튼을 눌러 체크인 필수)' : null },
+        note: checkIn ? '(이용시작시간-10분~이용시작시간+20분 이내 예약 페이지에서 체크인 버튼을 눌러 체크인 필수)' : null },
       { text: '대여 공간의 기자재 및 비품을 사용하는 경우 파손되지 않도록 주의를 기울여야 합니다.' },
       ...(night ? [{ text: '야간에 공간 이용 시 큰 소음이 발생하지 않도록 유의하여야 합니다.' }] : []),
       { text: '공간을 모두 이용 한 뒤 다음 사항을 이행하고 이행여부를 확인하여야 합니다.',
@@ -125,10 +129,10 @@ function buildAgreement(role, night) {
   });
 }
 export const AGREEMENTS = Object.freeze(Object.fromEntries(
-  ['STUDENT', 'STAFF'].flatMap(role => [false, true].map(night => buildAgreement(role, night))).map(a => [a.kind, a])));
+  [false, true].flatMap(checkIn => [false, true].map(night => buildAgreement(checkIn, night))).map(a => [a.kind, a])));
 /** 신청자 신분과 종료 시각으로 받을 동의서 */
-export const agreementFor = (role, endHour) =>
-  AGREEMENTS[`${endHour > POLICY.dayEndHour ? 'NIGHT' : 'DAY'}_${role === 'STUDENT' ? 'STUDENT' : 'STAFF'}`];
+export const agreementFor = (role, endHour, roomType) =>
+  AGREEMENTS[`${endHour > POLICY.dayEndHour ? 'NIGHT' : 'DAY'}${requiresCheckIn(role, roomType) ? '_CHECKIN' : ''}`];
 export const AGREEMENT_REQUIRED_MESSAGE = '이용 규정에 동의하지 않으면 예약을 할 수 없습니다.';
 
 /** 1시간 = 1교시. 9시 → 1교시(09:00~09:50) … 18시 → 10교시, 19시 이후는 야간 */
