@@ -315,20 +315,6 @@ export function createReservationService(repo, now = () => new Date()) {
       }));
     },
 
-    /**
-     * No-Show 처리: 담당자 → APPROVED → 이용 시작 시각 이후 → NO_SHOW + 이력 + 예약부도 위반 기록 (한 트랜잭션)
-     */
-    markNoShow(actor, id, description = null) {
-      return tx(() => {
-        const current = forManager(actor, id, 'APPROVED', '승인된 예약만 예약부도(No-Show) 처리할 수 있습니다.');
-        if (!hasStarted(current.date, current.startHour, now())) throw conflict('NOT_STARTED', '이용 시작 시각 이후에만 예약부도(No-Show) 처리할 수 있습니다.');
-        const noShow = repo.setStatus(current.id, 'NO_SHOW');
-        repo.addHistory({ reservationId: current.id, actorId: actor.id, action: 'NO_SHOW', fromStatus: 'APPROVED', toStatus: 'NO_SHOW', reason: description });
-        const violation = recordViolation(repo, now, actor, noShow, 'NO_SHOW', description);
-        return { reservation: view(noShow), violation };
-      });
-    },
-
     /** 화면 안내용: 취소 요청이 이용 당일에 이루어졌는가 */
     sameDayCancel(reservation) {
       return reservation.status !== 'PENDING' && cancelledOnSameDay(reservation);

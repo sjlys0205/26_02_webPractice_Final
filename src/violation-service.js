@@ -32,9 +32,9 @@ export function recordViolation(repo, now, actor, reservation, type, description
   } else if (type === 'NO_SHOW') {
     if (status !== 'NO_SHOW') throw notApplicable("예약부도는 '예약부도(No-Show) 처리'된 예약에만 기록할 수 있습니다.");
   } else if (type === 'POOR_CLEANUP') {
-    if (status !== 'APPROVED' || !started) throw notApplicable('정리 미흡은 이용이 시작된 승인 예약에만 기록할 수 있습니다.');
+    if (!['APPROVED', 'COMPLETED'].includes(status) || !started) throw notApplicable('정리 미흡은 이용이 시작된 승인·이용 완료 예약에만 기록할 수 있습니다.');
   } else if (type === 'OTHER') {
-    if (!['APPROVED', 'CANCEL_REQUESTED', 'REVOKED', 'NO_SHOW'].includes(status)) throw notApplicable('승인된 적이 있는 예약에만 기록할 수 있습니다.');
+    if (!['APPROVED', 'CANCEL_REQUESTED', 'COMPLETED', 'REVOKED', 'NO_SHOW'].includes(status)) throw notApplicable('승인된 적이 있는 예약에만 기록할 수 있습니다.');
     if (!description) throw new AppError(400, 'BAD_INPUT', '기타 위반은 내용을 입력해야 합니다.');
   }
   if (repo.activeViolation(reservation.id, type)) {

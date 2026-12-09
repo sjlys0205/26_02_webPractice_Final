@@ -49,3 +49,10 @@ export function formatKst(iso) {
 export function addDaysToInstant(instant, days) {
   return new Date(instant.getTime() + days * 24 * 60 * 60 * 1000);
 }
+
+/** 'YYYY-MM-DD'의 hour시 정각(KST) → Date */
+export function kstInstant(date, hour, minute = 0) {
+  return new Date(`${date}T${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:00+09:00`);
+}
+
+export const addMinutes = (instant, minutes) => new Date(instant.getTime() + minutes * 60 * 1000);

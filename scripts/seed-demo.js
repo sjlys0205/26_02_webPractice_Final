@@ -3,7 +3,7 @@
 // 같은 시간 이중 승인은 DB 트리거가 그대로 막습니다.
 // 위반은 서비스와 같은 recordViolation으로 기록해 누적 제재(경고·예약 제한)도 함께 적용됩니다.
 import { defaultDbPath, openDb } from '../src/db.js';
-import { kstParts, addDays } from '../src/time.js';
+import { kstParts, addDays, kstInstant } from '../src/time.js';
 import { inTransaction } from '../src/transaction.js';
 import { createRepository } from '../src/repository.js';
 import { recordViolation } from '../src/violation-service.js';
@@ -54,6 +54,12 @@ for (let d = 0; d < 3; d++) {
       if (status === 'APPROVED') {
         db.prepare("UPDATE reservations SET status = 'APPROVED' WHERE id = ?").run(id);
         history.run(id, manager, 'APPROVE', 'PENDING', 'APPROVED');
+        // 이미 시작된 시간: 정상 이용한 것으로 이용 완료 처리(학생은 이용 확인 시각 기록) → 자동 예약부도 대상에서 제외
+        const startAt = kstInstant(date, start);
+        if (startAt <= new Date()) {
+          db.prepare("UPDATE reservations SET status = 'COMPLETED', checked_in_at = ? WHERE id = ?").run(user === staff ? null : startAt.toISOString(), id);
+          history.run(id, user === staff ? null : user, user === staff ? 'AUTO_COMPLETE' : 'CHECK_IN', 'APPROVED', 'COMPLETED');
+        }
       }
       added++;
     }
@@ -66,7 +72,7 @@ if (!db.prepare('SELECT COUNT(*) AS n FROM reservations WHERE date = ?').get(yes
   inTransaction(db, () => {
     const actor = { id: manager, role: 'MANAGER' };
     const violation = (id, type, description) => recordViolation(repo, now, actor, repo.reservation(id), type, description);
-    const used = Number(insert.run(roomId('302호(세미나실2)'), s1, yesterday, 14, 16, '캡스톤 스터디', 'STUDY', 6, 'APPROVED', null, null).lastInsertRowid);
+    const used = Number(insert.run(roomId('302호(세미나실2)'), s1, yesterday, 14, 16, '캡스톤 스터디', 'STUDY', 6, 'COMPLETED', null, null).lastInsertRowid);
     repo.setMembers(used, membersOf[s1]);
     history.run(used, s1, 'APPLY', null, 'PENDING'); history.run(used, manager, 'APPROVE', 'PENDING', 'APPROVED');
     violation(used, 'POOR_CLEANUP', '화이트보드·책상 정리 안 됨');
@@ -74,7 +80,7 @@ if (!db.prepare('SELECT COUNT(*) AS n FROM reservations WHERE date = ?').get(yes
     history.run(noShow, s1, 'APPLY', null, 'PENDING'); history.run(noShow, manager, 'APPROVE', 'PENDING', 'APPROVED');
     history.run(noShow, manager, 'NO_SHOW', 'APPROVED', 'NO_SHOW');
     violation(noShow, 'NO_SHOW', '10:20까지 입실하지 않음');
-    const messy = Number(insert.run(roomId('그룹스터디룸 A'), s3, yesterday, 15, 17, '전공 스터디', 'STUDY', 3, 'APPROVED', null, null).lastInsertRowid);
+    const messy = Number(insert.run(roomId('그룹스터디룸 A'), s3, yesterday, 15, 17, '전공 스터디', 'STUDY', 3, 'COMPLETED', null, null).lastInsertRowid);
     repo.setMembers(messy, [s5, s6]);
     history.run(messy, s3, 'APPLY', null, 'PENDING'); history.run(messy, manager, 'APPROVE', 'PENDING', 'APPROVED');
     violation(messy, 'POOR_CLEANUP', '쓰레기 방치');

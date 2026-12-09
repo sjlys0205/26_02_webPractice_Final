@@ -198,13 +198,14 @@ test('R13 상태: 취소된 예약 승인 409, 거절된 예약 취소 409, 승�
   assert.equal(f.snapshot(), before);
 });
 
-test('R14 시간 경과: 시작된 예약은 취소·승인 불가, 끝난 승인 예약은 이용 완료로 표시', async t => {
+test('R14 시간 경과: 시작된 예약은 취소·승인 불가, 이용 확인한 예약은 이용 완료, 처리되지 않은 대기 신청은 기한 만료', async t => {
   const f = await fixture(t);
   const a = await f.apply('student1', { date: '2026-12-10', startHour: 11, endHour: 12 });
   const b = await f.apply('student2', { date: '2026-12-10', startHour: 13, endHour: 14 });
   await f.act('manager', a.data.id, 'approve');
   f.setNow('2026-12-10T11:10:00+09:00');
   assert.equal((await f.act('student1', a.data.id, 'cancel')).data.code, 'TOO_LATE');
+  assert.equal((await f.checkIn('student1', a.data.id, '2026-12-10T11:10:00+09:00')).data.status, 'COMPLETED', '이용 확인 → 이용 완료');
   f.setNow('2026-12-10T13:00:00+09:00');
   assert.equal((await f.act('manager', b.data.id, 'approve')).data.code, 'TOO_LATE');
   const mine = await f.request('/api/reservations/mine', { token: f.tokens.student1 });

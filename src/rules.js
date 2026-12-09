@@ -1,6 +1,6 @@
 // 업무 정책 값을 한 곳에서 관리합니다. 화면은 GET /api/policies로 같은 값을 받아 안내에 사용하고,
 // 최종 판단은 항상 서버(reservation-service.js)가 이 값으로 합니다.
-import { hasEnded, hasStarted } from './time.js';
+import { hasStarted } from './time.js';
 
 export const POLICY = Object.freeze({
   openHour: 9,              // 1교시 시작
@@ -8,6 +8,10 @@ export const POLICY = Object.freeze({
   nightEndHour: 23,         // 야간 이용 종료(마지막 예약 종료 시각)
   maxDaysAhead: 30,         // 오늘부터 30일 이내
   studentMaxHoursPerDay: 3, // 학생: 같은 날 대기+승인 예약 합계
+  // 이용 확인·예약부도 처리 기준 (분)
+  checkInOpensBefore: 10,   // 학생: 이용 시작 10분 전부터 [이용 확인] 가능
+  checkInClosesAfter: 20,   // 학생: 이용 시작 20분 후까지 확인하지 않으면 자동 예약부도
+  staffAutoComplete: 5,     // 교직원: 이용 시작 5분 후 자동 이용 완료
 });
 
 export const ROLES = Object.freeze({ STUDENT: '학생', STAFF: '교직원', MANAGER: '담당자', ADMIN: '관리자' });
@@ -35,19 +39,19 @@ export const STATUSES = Object.freeze({
   PENDING: '승인 대기',
   APPROVED: '승인',
   CANCEL_REQUESTED: '취소 요청',   // 승인된 예약을 이용자가 취소 요청 → 담당자 처리 대기 (자리는 계속 점유)
+  COMPLETED: '이용 완료',          // 학생: 이용 확인 / 교직원: 시작 5분 후 자동 / 담당자 변경
   REVOKED: '승인 취소',            // 담당자가 취소 요청을 승인했거나 강의실 운영 중지로 승인이 취소됨
   NO_SHOW: '예약부도(No-Show)',            // 승인된 예약을 별도 통보 없이 이용하지 않음(담당자 확인)
   REJECTED: '거절',
   CANCELLED: '취소',               // 승인 전(대기 중) 본인 취소
-  // 아래 두 값은 DB에 저장하지 않고 현재 시각으로 계산하는 표시 상태입니다.
-  COMPLETED: '이용 완료',          // 승인 예약의 종료 시각이 지남
+  // 아래 값은 DB에 저장하지 않고 현재 시각으로 계산하는 표시 상태입니다.
   EXPIRED: '기한 만료',            // 대기 예약이 처리되지 않은 채 시작 시각이 지남
 });
 
 /** 강의실·시간을 점유하는 상태 (겹침 검사·대시보드 표시·학생 시간 합계 기준) */
-export const OCCUPYING = ['APPROVED', 'CANCEL_REQUESTED', 'NO_SHOW'];
+export const OCCUPYING = ['APPROVED', 'CANCEL_REQUESTED', 'COMPLETED', 'NO_SHOW'];
 /** 이용자 본인의 시간 중복·시간 한도 계산에 포함하는 상태 */
-export const ACTIVE_FOR_USER = ['PENDING', 'APPROVED', 'CANCEL_REQUESTED'];
+export const ACTIVE_FOR_USER = ['PENDING', 'APPROVED', 'CANCEL_REQUESTED', 'COMPLETED'];
 
 // 이용규칙 위반 유형
 export const VIOLATION_TYPES = Object.freeze({
@@ -126,7 +130,6 @@ export function periods() {
 
 /** DB 상태 + 현재 시각 → 화면에 보여 줄 상태 */
 export function displayStatus(reservation, now) {
-  if (reservation.status === 'APPROVED' && hasEnded(reservation.date, reservation.endHour, now)) return 'COMPLETED';
   if (reservation.status === 'PENDING' && hasStarted(reservation.date, reservation.startHour, now)) return 'EXPIRED';
   return reservation.status;
 }

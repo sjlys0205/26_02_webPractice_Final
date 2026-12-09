@@ -148,6 +148,7 @@ test('E05 담당부서 입력: 신청자가 제재 중이어도 등록 가능, �
   const f = await fixture(t);
   const a = (await f.apply('student1', { date: '2026-12-10', startHour: 11, endHour: 12 })).data;
   await f.act('manager', a.id, 'approve');
+  assert.equal((await f.checkIn('student1', a.id)).data.status, 'COMPLETED', '이용 확인');
   f.setNow('2026-12-10T12:10:00+09:00');
   const record = body => f.request(`/api/reservations/${a.id}/violations`, { token: f.tokens.manager, method: 'POST', body });
   await record({ type: 'POOR_CLEANUP' });

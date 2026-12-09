@@ -7,6 +7,7 @@ import { createReservationService } from './reservation-service.js';
 import { createRoomService } from './room-service.js';
 import { createUserService } from './user-service.js';
 import { createViolationService } from './violation-service.js';
+import { createUsageService } from './usage-service.js';
 import { AppError, bad, missing } from './errors.js';
 import { ACCOUNT_STATUSES, CATEGORIES, NIGHT_PLEDGE, POLICY, ROLES, ROOM_TYPES, STATUSES, VIOLATION_TYPES, periods, MEMBER_ROOM_TYPES, SANCTION_KINDS, SANCTION_TRACKS, OPERATOR_ROLES } from './rules.js';
 import { kstParts } from './time.js';
@@ -23,6 +24,10 @@ export function createApp({ db, secret, now = () => new Date(), wrapRepo = repo 
   const repo = wrapRepo(createRepository(db));
   const auth = createAuth(db, secret);
   const reservations = createReservationService(repo, now);
+  const usage = createUsageService(repo, now, reservations.view);
+  // 자동 이용 완료·자동 예약부도: 요청마다(그리고 server.js에서 1분마다) 기한이 지난 예약을 처리
+  const settle = () => { try { return usage.settle(); } catch (error) { console.error('[자동 처리 실패]', error); return []; } };
+  app.locals.settle = settle;
   const rooms = createRoomService(repo, now);
   const users = createUserService(repo, now);
   const violations = createViolationService(repo, now);
@@ -35,6 +40,7 @@ export function createApp({ db, secret, now = () => new Date(), wrapRepo = repo 
   app.disable('x-powered-by');
   app.use(express.json({ limit: '16kb' }));
   app.use('/api', (_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
+  app.use('/api', (_req, _res, next) => { settle(); next(); });
 
   // ── 공개 API ───────────────────────────────────────────────
   app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
@@ -67,7 +73,7 @@ export function createApp({ db, secret, now = () => new Date(), wrapRepo = repo 
   app.get('/api/reservations/mine', login, (req, res) => res.json(repo.mine(req.user.id).map(reservations.view)));
   app.get('/api/reservations', ...manager, (req, res) => {
     const { status, date, source } = req.query;
-    const stored = ['PENDING', 'APPROVED', 'CANCEL_REQUESTED', 'REVOKED', 'NO_SHOW', 'REJECTED', 'CANCELLED'];
+    const stored = ['PENDING', 'APPROVED', 'CANCEL_REQUESTED', 'COMPLETED', 'REVOKED', 'NO_SHOW', 'REJECTED', 'CANCELLED'];
     if (status !== undefined && !stored.includes(status)) throw bad('status 값이 올바르지 않습니다.');
     if (source !== undefined && !['OFFICE', 'USER'].includes(source)) throw bad('source는 OFFICE(담당부서 입력) 또는 USER(이용자 신청)입니다.');
     res.json(repo.list({ status, date: date === undefined ? undefined : v.date(date), source }).map(managerView));
@@ -104,12 +110,25 @@ export function createApp({ db, secret, now = () => new Date(), wrapRepo = repo 
     const id = v.positiveId(req.params.id);
     res.json(reservations.denyCancel(req.user, id, v.reasonInput(req.body, '반려 사유')));
   });
+  // 예약부도 처리(이전 경로 유지) = 이용 상태를 NO_SHOW로 변경
   app.post('/api/reservations/:id/no-show', login, (req, res) => {
     const id = v.positiveId(req.params.id);
     const body = req.body ?? {};
     v.onlyKeys(body, ['description']);
     const description = body.description === undefined || body.description === '' ? null : v.text(body.description, '내용', 2, 200);
-    res.json(reservations.markNoShow(req.user, id, description));
+    res.json(usage.change(req.user, id, 'NO_SHOW', description));
+  });
+  // 담당자·관리자: 이용 완료 ↔ 예약부도 변경 {status, reason?}
+  app.post('/api/reservations/:id/usage', login, (req, res) => {
+    const id = v.positiveId(req.params.id);
+    v.onlyKeys(req.body, ['status', 'reason'], ['status']);
+    const reason = req.body.reason === undefined || req.body.reason === '' ? null : v.text(req.body.reason, '사유', 2, 200);
+    res.json(usage.change(req.user, id, req.body.status, reason));
+  });
+  // 학생 이용 확인 (이용 시작 10분 전 ~ 20분 후)
+  app.post('/api/reservations/:id/check-in', login, (req, res) => {
+    v.emptyBody(req.body);
+    res.json(usage.checkIn(req.user, v.positiveId(req.params.id)));
   });
 
   // ── 이용규칙 위반 (담당자 입력·철회, 이용자는 마이페이지에서 조회) ──────

@@ -71,7 +71,7 @@ test('V04 No-Show: 시작 전 409, 시작 후 NO_SHOW + 노쇼 위반 자동 기
   const f = await fixture(t);
   const a = await approved(f, { date: TODAY, startHour: 11, endHour: 13 });
   assert.equal((await f.act('manager', a, 'no-show', {})).data.code, 'NOT_STARTED');
-  f.setNow('2026-12-10T11:20:00+09:00');
+  f.setNow('2026-12-10T11:15:00+09:00'); // 자동 예약부도(11:20) 전
   assert.equal((await f.act('student1', a, 'no-show', {})).status, 403);
   const res = await f.act('manager', a, 'no-show', { description: '11:20까지 입실하지 않음' });
   assert.equal(res.status, 200);
@@ -88,7 +88,7 @@ test('V05 No-Show 처리 도중 오류: 위반 저장 실패 시 상태 변경�
   const failOnViolation = repo => ({ ...repo, insertViolation() { throw new Error('주입된 저장 오류(위반)'); } });
   const f = await fixture(t, { wrapRepo: failOnViolation });
   const a = await approved(f, { date: TODAY, startHour: 11, endHour: 12 });
-  f.setNow('2026-12-10T11:30:00+09:00');
+  f.setNow('2026-12-10T11:15:00+09:00');
   const before = f.snapshot();
   assert.equal((await f.act('manager', a, 'no-show', {})).status, 500);
   assert.equal(f.snapshot(), before);
@@ -101,6 +101,7 @@ test('V06 위반 입력: 정리 미흡은 이용 시작 후만, 기타는 내용
   const used = await approved(f, { date: TODAY, startHour: 11, endHour: 12 });
   const future = await approved(f, { startHour: 15, endHour: 16 });
   assert.equal((await record(f, used, { type: 'POOR_CLEANUP' })).data.code, 'VIOLATION_NOT_APPLICABLE', '아직 시작 전');
+  assert.equal((await f.checkIn('student1', used)).data.status, 'COMPLETED', '이용 확인');
   f.setNow('2026-12-10T12:10:00+09:00');
   assert.equal((await record(f, used, { type: 'POOR_CLEANUP' }, 'student2')).status, 403);
   const ok = await record(f, used, { type: 'POOR_CLEANUP', description: '책상 정리 안 됨, 쓰레기 방치' });
@@ -118,6 +119,7 @@ test('V06 위반 입력: 정리 미흡은 이용 시작 후만, 기타는 내용
 test('V07 마이페이지: 본인 위반 이력과 제재 적용 여부, 철회된 위반은 집계 제외, 다른 사람 이력 비공개', async t => {
   const f = await fixture(t);
   const a = await approved(f, { date: TODAY, startHour: 11, endHour: 12 });
+  assert.equal((await f.checkIn('student1', a)).data.status, 'COMPLETED', '이용 확인');
   f.setNow('2026-12-10T12:10:00+09:00');
   const v1 = (await record(f, a, { type: 'POOR_CLEANUP' })).data;
   await record(f, a, { type: 'OTHER', description: '빔프로젝터 미반납' });

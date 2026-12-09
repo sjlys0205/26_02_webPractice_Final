@@ -9,7 +9,7 @@ import { hashPassword } from './password.js';
 export const defaultDbPath = fileURLToPath(new URL('../data/app.sqlite', import.meta.url));
 export const DEV_SEED_PASSWORD = 'Campus123!';
 // 스키마가 바뀌면 올립니다. 예전 DB 파일이면 초기화를 안내합니다.
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
 
 const NOW = "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))";
 
@@ -62,11 +62,12 @@ CREATE TABLE IF NOT EXISTS reservations (
   category             TEXT NOT NULL CHECK (category IN ('CLASS','SEMINAR','STUDY','MEETING','EVENT','ETC')),
   headcount            INTEGER NOT NULL CHECK (headcount > 0),
   status               TEXT NOT NULL DEFAULT 'PENDING'
-                       CHECK (status IN ('PENDING','APPROVED','CANCEL_REQUESTED','REVOKED','NO_SHOW','REJECTED','CANCELLED')),
+                       CHECK (status IN ('PENDING','APPROVED','CANCEL_REQUESTED','COMPLETED','REVOKED','NO_SHOW','REJECTED','CANCELLED')),
   reject_reason        TEXT,
   night_pledge_version TEXT,
   night_pledge_at      TEXT,
   cancel_requested_at  TEXT,                     -- 승인 예약의 취소 요청 시각(당일 취소 판단 근거)
+  checked_in_at        TEXT,                     -- 학생 이용 확인 시각(이용 시작 10분 전~20분 후)
   entered_by           INTEGER REFERENCES users(id), -- 담당부서 입력: 신청자 대신 등록한 담당자·관리자 (이용자 신청이면 NULL)
   created_at           TEXT NOT NULL DEFAULT ${NOW},
   updated_at           TEXT NOT NULL DEFAULT ${NOW},
@@ -85,9 +86,10 @@ CREATE TABLE IF NOT EXISTS reservation_members (
 CREATE TABLE IF NOT EXISTS reservation_history (
   id               INTEGER PRIMARY KEY AUTOINCREMENT,
   reservation_id   INTEGER NOT NULL REFERENCES reservations(id),
-  actor_id         INTEGER NOT NULL REFERENCES users(id),
+  actor_id         INTEGER REFERENCES users(id),   -- NULL = 시스템 자동 처리(자동 이용 완료·자동 예약부도)
   action           TEXT NOT NULL CHECK (action IN ('APPLY','UPDATE','CANCEL','APPROVE','REJECT','AUTO_REJECT','ROOM_CLOSED',
-                                                    'CANCEL_REQUEST','CANCEL_APPROVE','CANCEL_DENY','NO_SHOW','SANCTION','MANAGE_UPDATE')),
+                                                    'CANCEL_REQUEST','CANCEL_APPROVE','CANCEL_DENY','NO_SHOW','SANCTION','MANAGE_UPDATE',
+                                                    'CHECK_IN','AUTO_COMPLETE','AUTO_NO_SHOW','USAGE_CHANGE')),
   from_status      TEXT,
   to_status        TEXT NOT NULL,
   reason           TEXT,
@@ -104,7 +106,7 @@ CREATE TABLE IF NOT EXISTS violations (
   type           TEXT NOT NULL CHECK (type IN ('SAME_DAY_CANCEL','NO_SHOW','POOR_CLEANUP','OTHER')),
   description    TEXT,
   status         TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE','VOIDED')),
-  recorded_by    INTEGER NOT NULL REFERENCES users(id),
+  recorded_by    INTEGER REFERENCES users(id),     -- NULL = 시스템 자동 기록(자동 예약부도)
   created_at     TEXT NOT NULL DEFAULT ${NOW},
   voided_by      INTEGER REFERENCES users(id),
   voided_at      TEXT,
@@ -144,12 +146,12 @@ CREATE TABLE IF NOT EXISTS daily_notices (
 -- 두 건 생기지 않게 합니다.
 CREATE TRIGGER IF NOT EXISTS trg_no_double_approval
 BEFORE UPDATE OF status ON reservations
-WHEN NEW.status IN ('APPROVED','CANCEL_REQUESTED','NO_SHOW') AND OLD.status NOT IN ('APPROVED','CANCEL_REQUESTED','NO_SHOW')
+WHEN NEW.status IN ('APPROVED','CANCEL_REQUESTED','COMPLETED','NO_SHOW') AND OLD.status NOT IN ('APPROVED','CANCEL_REQUESTED','COMPLETED','NO_SHOW')
 BEGIN
   SELECT RAISE(ABORT, 'DOUBLE_APPROVAL')
   WHERE EXISTS (
     SELECT 1 FROM reservations r
-    WHERE r.room_id = NEW.room_id AND r.date = NEW.date AND r.status IN ('APPROVED','CANCEL_REQUESTED','NO_SHOW') AND r.id <> NEW.id
+    WHERE r.room_id = NEW.room_id AND r.date = NEW.date AND r.status IN ('APPROVED','CANCEL_REQUESTED','COMPLETED','NO_SHOW') AND r.id <> NEW.id
       AND r.start_hour < NEW.end_hour AND NEW.start_hour < r.end_hour
   );
 END;
@@ -157,12 +159,12 @@ END;
 -- 담당자가 승인된 예약의 강의실·날짜·시간을 옮길 때도 같은 자리를 이중으로 점유하지 못하게 막습니다.
 CREATE TRIGGER IF NOT EXISTS trg_no_double_occupy_on_move
 BEFORE UPDATE OF room_id, date, start_hour, end_hour ON reservations
-WHEN NEW.status IN ('APPROVED','CANCEL_REQUESTED','NO_SHOW')
+WHEN NEW.status IN ('APPROVED','CANCEL_REQUESTED','COMPLETED','NO_SHOW')
 BEGIN
   SELECT RAISE(ABORT, 'DOUBLE_APPROVAL')
   WHERE EXISTS (
     SELECT 1 FROM reservations r
-    WHERE r.room_id = NEW.room_id AND r.date = NEW.date AND r.status IN ('APPROVED','CANCEL_REQUESTED','NO_SHOW') AND r.id <> NEW.id
+    WHERE r.room_id = NEW.room_id AND r.date = NEW.date AND r.status IN ('APPROVED','CANCEL_REQUESTED','COMPLETED','NO_SHOW') AND r.id <> NEW.id
       AND r.start_hour < NEW.end_hour AND NEW.start_hour < r.end_hour
   );
 END;
@@ -217,12 +219,7 @@ export function openDb(path = defaultDbPath, { seedPassword = process.env.SEED_P
   const db = new DatabaseSync(path);
   const version = db.prepare('PRAGMA user_version').get().user_version;
   const hasTables = db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'users'").get().n > 0;
-  // v5 → v6: 담당부서 입력 표시 열 추가 (기존 데이터 유지)
-  if (hasTables && version === 5) {
-    db.exec('ALTER TABLE reservations ADD COLUMN entered_by INTEGER REFERENCES users(id)');
-    db.exec('PRAGMA user_version = 6');
-  }
-  const current = db.prepare('PRAGMA user_version').get().user_version;
+  const current = version;
   if (hasTables && current !== SCHEMA_VERSION) {
     db.close();
     throw new Error(`DB 스키마가 바뀌었습니다(파일 v${current}, 코드 v${SCHEMA_VERSION}). 서버를 끄고 npm run db:reset 후 다시 실행하세요.`);

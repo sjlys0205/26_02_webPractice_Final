@@ -20,6 +20,7 @@ createApp({
       authForm: { email: '', name: '', memberNo: '', password: '', role: 'STUDENT', department: '' },
       form: this.blankForm(),
       editingId: null,
+      clock: Date.now(),
       manageEdit: null,          // 담당자·관리자가 예약 관리에서 수정 중인 예약의 신청자 { name, role }
       manageReason: '',
       proxyCreate: null,         // 담당자·관리자가 신청자를 지정해 등록 중 { userId, approve }
@@ -101,6 +102,7 @@ createApp({
   },
 
   async mounted() {
+    setInterval(() => { this.clock = Date.now(); }, 15 * 1000); // 이용 확인 버튼 표시 시간 갱신
     this.policies = await this.api('/api/policies');
     this.dashDate = this.policies.today;
     this.form = this.blankForm();
@@ -133,6 +135,7 @@ createApp({
     roleLabel(role) { return { STUDENT: '학생', STAFF: '교직원', MANAGER: '담당자', ADMIN: '관리자' }[role] || role; },
     actionLabel(action) {
       return { APPLY: '신청', UPDATE: '수정', CANCEL: '취소', APPROVE: '승인', REJECT: '거절', AUTO_REJECT: '자동 거절', ROOM_CLOSED: '강의실 운영 중지',
+        CHECK_IN: '이용 확인', AUTO_COMPLETE: '자동 이용 완료', AUTO_NO_SHOW: '자동 예약부도', USAGE_CHANGE: '이용 상태 변경',
         CANCEL_REQUEST: '취소 요청', CANCEL_APPROVE: '승인 취소', CANCEL_DENY: '취소 요청 반려', NO_SHOW: '예약부도(No-Show)', SANCTION: '제재로 취소',
         MANAGE_UPDATE: '담당자 수정' }[action] || action;
     },
@@ -403,14 +406,37 @@ createApp({
         await this.loadManage();
       }, '취소 요청을 반려했습니다. 예약은 승인 상태로 유지됩니다.');
     },
-    async noShow(r) {
-      const description = prompt(`${r.userName} 님 예약을 예약부도(No-Show) 처리합니다. 예약부도 위반이 함께 기록됩니다.\n확인 내용(선택):`, '');
-      if (description === null) return;
+    /** 담당자·관리자: 이용 완료 ↔ 예약부도 변경 */
+    async changeUsage(r, status) {
+      const toNoShow = status === 'NO_SHOW';
+      const reason = prompt(toNoShow
+        ? `${r.userName} 님 예약을 예약부도(No-Show)로 변경합니다. 예약부도 위반이 기록되고 누적 제재가 적용됩니다.\n사유(선택):`
+        : `${r.userName} 님 예약을 이용 완료로 변경합니다. 이 예약의 예약부도 위반은 철회되고 해당 제재가 해제됩니다.\n사유(선택):`, '');
+      if (reason === null) return;
       await this.run(async () => {
-        const result = await this.api(`/api/reservations/${r.id}/no-show`, { method: 'POST', body: description.trim() ? { description: description.trim() } : {} });
+        const result = await this.api(`/api/reservations/${r.id}/usage`, { method: 'POST', body: reason.trim() ? { status, reason: reason.trim() } : { status } });
         await this.loadManage();
         return result;
-      }, result => '예약부도(No-Show) 처리하고 위반을 기록했습니다.' + this.sanctionResult(result.violation));
+      }, result => toNoShow
+        ? '예약부도(No-Show)로 변경하고 위반을 기록했습니다.' + this.sanctionResult(result.violation)
+        : '이용 완료로 변경했습니다.' + (result.voidedViolation ? ` 예약부도 위반을 철회했습니다${result.liftedSanctions.length ? `(제재 ${result.liftedSanctions.length}건 해제)` : ''}.` : ''));
+    },
+    /** 학생 이용 확인: 이용 시작 10분 전 ~ 20분 후 */
+    checkInWindow(r) {
+      const start = new Date(`${r.date}T${String(r.startHour).padStart(2, '0')}:00:00+09:00`).getTime();
+      return { opens: start - this.policies.checkInOpensBefore * 60e3, closes: start + this.policies.checkInClosesAfter * 60e3 };
+    },
+    canCheckIn(r) {
+      if (r.status !== 'APPROVED' || this.user?.role !== 'STUDENT') return false;
+      const { opens, closes } = this.checkInWindow(r);
+      return this.clock >= opens && this.clock < closes;
+    },
+    needsCheckIn(r) { return r.status === 'APPROVED' && this.user?.role === 'STUDENT' && this.clock < this.checkInWindow(r).closes; },
+    async checkIn(r) {
+      await this.run(async () => {
+        await this.api(`/api/reservations/${r.id}/check-in`, { method: 'POST' });
+        await this.loadMine();
+      }, '이용 확인되었습니다. 이용 완료로 처리됩니다.');
     },
     openViolation(r) {
       this.violationTarget = r;

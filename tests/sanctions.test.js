@@ -24,6 +24,7 @@ test('S01 노쇼 외 통합 2회 → 7일 예약 제한: 기간 안의 대기·�
   const inPending = (await f.apply('student1', { date: '2026-12-13', startHour: 10, endHour: 11 })).data.id;
   const after = (await f.apply('student1', { date: '2026-12-18', startHour: 10, endHour: 11 })).data.id;
   const other = (await f.apply('student2', { date: '2026-12-13', roomId: 4, startHour: 10, endHour: 11 })).data.id;
+  assert.equal((await f.checkIn('student1', used)).data.status, 'COMPLETED', '이용 확인');
   f.setNow('2026-12-10T12:10:00+09:00');
 
   const first = await record(f, used, { type: 'POOR_CLEANUP' });
@@ -91,6 +92,7 @@ test('S02 노쇼는 별도 누적: 1회 경고 → 2회 30일 → 3회 90일 →
 test('S03 위반 철회 시 줄어든 횟수보다 높은 단계의 제재 해제 → 다시 신청 가능', async t => {
   const f = await fixture(t);
   const a = await approved(f, { date: TODAY, startHour: 11, endHour: 12 });
+  assert.equal((await f.checkIn('student1', a)).data.status, 'COMPLETED', '이용 확인');
   f.setNow('2026-12-10T12:10:00+09:00');
   await record(f, a, { type: 'POOR_CLEANUP' });
   const second = (await record(f, a, { type: 'OTHER', description: '소음' })).data;
@@ -106,7 +108,7 @@ test('S04 제재 저장 중 오류 → No-Show 처리·위반 기록·예약 취
     wrapRepo: repo => ({ ...repo, insertSanction(entry) { if (fail) throw new Error('주입된 저장 오류(sanction)'); return repo.insertSanction(entry); } }),
   });
   const a = await approved(f, { date: TODAY, startHour: 11, endHour: 12 });
-  f.setNow('2026-12-10T11:20:00+09:00');
+  f.setNow('2026-12-10T11:15:00+09:00');
   fail = true;
   const before = f.snapshot();
   const res = await f.act('manager', a, 'no-show', {});

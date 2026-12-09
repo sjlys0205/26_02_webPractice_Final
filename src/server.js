@@ -32,6 +32,8 @@ if (!process.env.SEED_PASSWORD) {
 const db = openDb(process.env.DB_PATH || undefined);
 const app = createApp({ db, secret });
 const server = app.listen(port, host, () => console.log(`강의실 예약 관리 시스템: http://${host}:${port}`));
+// 요청이 없어도 자동 이용 완료·자동 예약부도가 제때 처리되도록 1분마다 실행
+setInterval(() => app.locals.settle(), 60 * 1000).unref();
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => server.close(() => { db.close(); process.exit(0); }));

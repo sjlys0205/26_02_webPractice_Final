@@ -54,6 +54,8 @@ export async function fixture(t, { now = DEFAULT_NOW, wrapRepo } = {}) {
     db, path, base, request, tokens, reservation,
     setNow: value => { clock = new Date(value); },
     apply: (who, overrides) => request('/api/reservations', { token: tokens[who], method: 'POST', body: reservation(overrides) }),
+    /** 학생 이용 확인(기본: 2026-12-10 11:05, 11시 시작 예약의 확인 가능 시간) */
+    checkIn: (who, id, at = '2026-12-10T11:05:00+09:00') => { clock = new Date(at); return request(`/api/reservations/${id}/check-in`, { token: tokens[who], method: 'POST' }); },
     act: (who, id, action, body) => request(`/api/reservations/${id}/${action}`, { token: tokens[who], method: 'POST', body }),
     row: id => db.prepare('SELECT * FROM reservations WHERE id = ?').get(id),
     count: (sql = 'SELECT COUNT(*) AS n FROM reservations') => db.prepare(sql).get().n,

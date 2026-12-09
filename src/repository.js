@@ -13,7 +13,7 @@ const USER_SELECT = `SELECT u.id, u.email, u.name, u.member_no AS memberNo, u.ro
 const RESERVATION_SELECT = `SELECT r.id, r.room_id AS roomId, rm.name AS roomName, rm.location, rm.room_type AS roomType, rm.allow_student AS roomAllowStudent, rm.allow_staff AS roomAllowStaff,
   r.user_id AS userId, u.name AS userName, u.member_no AS userMemberNo, u.role AS userRole,
   r.date, r.start_hour AS startHour, r.end_hour AS endHour, r.title, r.category, r.headcount,
-  r.status, r.reject_reason AS rejectReason, r.night_pledge_version AS nightPledgeVersion, r.night_pledge_at AS nightPledgeAt, r.cancel_requested_at AS cancelRequestedAt,
+  r.status, r.reject_reason AS rejectReason, r.night_pledge_version AS nightPledgeVersion, r.night_pledge_at AS nightPledgeAt, r.cancel_requested_at AS cancelRequestedAt, r.checked_in_at AS checkedInAt,
   r.entered_by AS enteredBy, eb.name AS enteredByName,
   r.created_at AS createdAt, r.updated_at AS updatedAt
   FROM reservations r JOIN rooms rm ON rm.id = r.room_id JOIN users u ON u.id = r.user_id LEFT JOIN users eb ON eb.id = r.entered_by`;
@@ -28,10 +28,10 @@ const UPCOMING = sqlIn(['PENDING', 'APPROVED', 'CANCEL_REQUESTED']);
 
 const VIOLATION_SELECT = `SELECT v.id, v.user_id AS userId, u.name AS userName, u.email AS userEmail, u.member_no AS userMemberNo, v.reservation_id AS reservationId,
   r.date, r.start_hour AS startHour, r.end_hour AS endHour, r.title, rm.name AS roomName, r.status AS reservationStatus,
-  v.type, v.description, v.status, v.created_at AS createdAt, rb.name AS recordedBy,
+  v.type, v.description, v.status, v.created_at AS createdAt, COALESCE(rb.name, '시스템(자동)') AS recordedBy,
   v.voided_at AS voidedAt, vb.name AS voidedBy, v.void_reason AS voidReason
   FROM violations v JOIN users u ON u.id = v.user_id JOIN reservations r ON r.id = v.reservation_id JOIN rooms rm ON rm.id = r.room_id
-  JOIN users rb ON rb.id = v.recorded_by LEFT JOIN users vb ON vb.id = v.voided_by`;
+  LEFT JOIN users rb ON rb.id = v.recorded_by LEFT JOIN users vb ON vb.id = v.voided_by`;
 
 const SANCTION_SELECT = `SELECT s.id, s.user_id AS userId, s.track, s.level, s.kind, s.days, s.start_at AS startAt, s.end_at AS endAt,
   s.violation_id AS violationId, s.status, s.lifted_at AS liftedAt, s.lift_reason AS liftReason, s.created_at AS createdAt FROM sanctions s`;
@@ -117,7 +117,7 @@ export function createRepository(db) {
     },
     /** 대시보드: 승인되어 자리를 차지한 예약(취소 요청 중 포함) */
     approvedOnDate(date) {
-      return db.prepare(`${RESERVATION_SELECT} WHERE r.date = ? AND r.status IN ('APPROVED','CANCEL_REQUESTED') ORDER BY r.room_id, r.start_hour`).all(date);
+      return db.prepare(`${RESERVATION_SELECT} WHERE r.date = ? AND r.status IN ('APPROVED','CANCEL_REQUESTED','COMPLETED') ORDER BY r.room_id, r.start_hour`).all(date);
     },
 
     // ── 세미나실·스터디룸 함께 이용하는 사람 ─────────────────────
@@ -149,6 +149,14 @@ export function createRepository(db) {
         .run(roomId, date, startHour, endHour, title, category, headcount, nightPledgeVersion, nightPledgeAt, id);
       return reservation(id);
     },
+    /** 자동 처리 대상: 오늘(KST)까지의 승인 예약과 신청자 신분 */
+    dueForSettlement(today) {
+      return db.prepare(`${RESERVATION_SELECT} WHERE r.status = 'APPROVED' AND r.date <= ? ORDER BY r.date, r.start_hour, r.id`).all(today);
+    },
+    checkIn(id, at) {
+      db.prepare(`UPDATE reservations SET status = 'COMPLETED', checked_in_at = ?, updated_at = ${NOW} WHERE id = ?`).run(at, id);
+      return reservation(id);
+    },
     requestCancel(id, at) {
       db.prepare(`UPDATE reservations SET status = 'CANCEL_REQUESTED', cancel_requested_at = ?, updated_at = ${NOW} WHERE id = ?`).run(at, id);
       return reservation(id);
@@ -167,8 +175,8 @@ export function createRepository(db) {
     },
     history(reservationId) {
       return db.prepare(`SELECT h.id, h.action, h.from_status AS fromStatus, h.to_status AS toStatus, h.reason,
-        h.cause_history_id AS causeHistoryId, h.created_at AS createdAt, h.actor_id AS actorId, u.name AS actorName, u.role AS actorRole
-        FROM reservation_history h JOIN users u ON u.id = h.actor_id WHERE h.reservation_id = ? ORDER BY h.id`).all(reservationId);
+        h.cause_history_id AS causeHistoryId, h.created_at AS createdAt, h.actor_id AS actorId, COALESCE(u.name, '시스템') AS actorName, COALESCE(u.role, 'SYSTEM') AS actorRole
+        FROM reservation_history h LEFT JOIN users u ON u.id = h.actor_id WHERE h.reservation_id = ? ORDER BY h.id`).all(reservationId);
     },
 
     // ── 회원 ───────────────────────────────────────────────
