@@ -36,7 +36,7 @@ export const STATUSES = Object.freeze({
   APPROVED: '승인',
   CANCEL_REQUESTED: '취소 요청',   // 승인된 예약을 이용자가 취소 요청 → 담당자 처리 대기 (자리는 계속 점유)
   REVOKED: '승인 취소',            // 담당자가 취소 요청을 승인했거나 강의실 운영 중지로 승인이 취소됨
-  NO_SHOW: 'No-Show',              // 승인된 예약을 별도 통보 없이 이용하지 않음(담당자 확인)
+  NO_SHOW: '예약부도(No-Show)',            // 승인된 예약을 별도 통보 없이 이용하지 않음(담당자 확인)
   REJECTED: '거절',
   CANCELLED: '취소',               // 승인 전(대기 중) 본인 취소
   // 아래 두 값은 DB에 저장하지 않고 현재 시각으로 계산하는 표시 상태입니다.
@@ -52,13 +52,13 @@ export const ACTIVE_FOR_USER = ['PENDING', 'APPROVED', 'CANCEL_REQUESTED'];
 // 이용규칙 위반 유형
 export const VIOLATION_TYPES = Object.freeze({
   SAME_DAY_CANCEL: '당일 취소',
-  NO_SHOW: '노쇼(당일 무통보 미이용)',
+  NO_SHOW: '예약부도(No-Show)',     // 승인된 예약을 당일 별도 통보 없이 이용하지 않음
   POOR_CLEANUP: '사용 후 정리 미흡',
   OTHER: '기타',
 });
 
 // ── 제재 기준 ────────────────────────────────────────────────
-// 노쇼는 다른 유형과 별도로 누적하고, 노쇼 이외의 유형(당일 취소·정리 미흡·기타)은 유형과 관계없이 통합해 누적합니다.
+// 예약부도는 다른 유형과 별도로 누적하고, 예약부도 이외의 유형(당일 취소·정리 미흡·기타)은 유형과 관계없이 통합해 누적합니다.
 // 누적 횟수(철회되지 않은 위반 수)에 해당하는 단계의 제재를 위반이 기록된 시점부터 적용합니다.
 // 마지막 단계를 넘는 횟수는 마지막 단계(영구 이용정지)를 적용합니다.
 const WARNING = { kind: 'WARNING' };
@@ -66,8 +66,8 @@ const restrict = days => ({ kind: 'RESTRICTION', days });
 const PERMANENT = { kind: 'PERMANENT' };
 
 export const SANCTION_TRACKS = Object.freeze({
-  NO_SHOW: { label: '노쇼', ladder: [WARNING, restrict(30), restrict(90), PERMANENT] },
-  GENERAL: { label: '노쇼 외 위반(통합)', ladder: [WARNING, restrict(7), restrict(14), restrict(30), restrict(180), PERMANENT] },
+  NO_SHOW: { label: '예약부도(No-Show)', ladder: [WARNING, restrict(30), restrict(90), PERMANENT] },
+  GENERAL: { label: '예약부도 외 위반(통합)', ladder: [WARNING, restrict(7), restrict(14), restrict(30), restrict(180), PERMANENT] },
 });
 export const SANCTION_KINDS = Object.freeze({ WARNING: '경고', RESTRICTION: '예약 제한', PERMANENT: '영구 이용정지' });
 export const PERMANENT_MESSAGE = '강의실 이용 규정에 따라 이용이 제한되었습니다. 담당 부서에 문의하시기 바랍니다.';

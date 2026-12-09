@@ -30,7 +30,7 @@ export function recordViolation(repo, now, actor, reservation, type, description
     if (!['CANCEL_REQUESTED', 'REVOKED'].includes(status)) throw notApplicable('당일 취소는 취소 요청·승인 취소된 예약에만 기록할 수 있습니다.');
     if (!cancelledOnSameDay(reservation)) throw notApplicable('이용 당일에 취소 요청한 예약이 아닙니다.');
   } else if (type === 'NO_SHOW') {
-    if (status !== 'NO_SHOW') throw notApplicable("노쇼는 'No-Show 처리'된 예약에만 기록할 수 있습니다.");
+    if (status !== 'NO_SHOW') throw notApplicable("예약부도는 '예약부도(No-Show) 처리'된 예약에만 기록할 수 있습니다.");
   } else if (type === 'POOR_CLEANUP') {
     if (status !== 'APPROVED' || !started) throw notApplicable('정리 미흡은 이용이 시작된 승인 예약에만 기록할 수 있습니다.');
   } else if (type === 'OTHER') {

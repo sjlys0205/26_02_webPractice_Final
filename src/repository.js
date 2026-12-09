@@ -224,7 +224,7 @@ export function createRepository(db) {
       return db.prepare(`${VIOLATION_SELECT} WHERE v.id = ?`).get(id);
     },
 
-    /** 누적 구분별 유효 위반 수 (NO_SHOW: 노쇼, GENERAL: 노쇼 외 통합) */
+    /** 누적 구분별 유효 위반 수 (NO_SHOW: 예약부도, GENERAL: 예약부도 외 통합) */
     activeViolationCount(userId, track) {
       const condition = track === 'NO_SHOW' ? "type = 'NO_SHOW'" : "type <> 'NO_SHOW'";
       return db.prepare(`SELECT COUNT(*) AS n FROM violations WHERE user_id = ? AND status = 'ACTIVE' AND ${condition}`).get(userId).n;

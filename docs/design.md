@@ -109,7 +109,7 @@ sanctions (id, user_id FK, track[NO_SHOW|GENERAL], level, kind[WARNING|RESTRICTI
      │  REJECTED               │                                     ▲
      │                         │ 시작 후 담당자 No-Show 처리           │ 강의실 운영 중지
      │                         ▼                                     │ (승인·취소 요청 → 승인 취소)
-     │                       [No-Show] (+노쇼 위반 자동 기록)
+     │                       [No-Show] (+예약부도 위반 자동 기록)
      │                         NO_SHOW
      └── 본인 취소(시작 전) ──▶ [취소] CANCELLED
 
@@ -124,7 +124,7 @@ sanctions (id, user_id FK, track[NO_SHOW|GENERAL], level, kind[WARNING|RESTRICTI
 | 위반 유형 | 기록 방법 | 기록 가능한 이용 내역 |
 |---|---|---|
 | 당일 취소 | 취소 요청을 승인 취소할 때 함께 기록(선택) 또는 별도 입력 | 취소 요청·승인 취소 상태이고, **취소 요청 시각이 이용 날짜와 같은 날(KST)** |
-| 노쇼(당일 무통보 미이용) | No-Show 처리 시 **자동 기록** | No-Show 상태 |
+| 예약부도(No-Show) | No-Show 처리 시 **자동 기록** | No-Show 상태 |
 | 사용 후 정리 미흡 | 담당자 입력 | 이용이 시작된 승인 예약 |
 | 기타 | 담당자 입력, **내용 필수** | 승인된 적이 있는 예약 |
 
@@ -134,8 +134,8 @@ sanctions (id, user_id FK, track[NO_SHOW|GENERAL], level, kind[WARNING|RESTRICTI
 
 | 누적 구분 | 1회 | 2회 | 3회 | 4회 | 5회 | 6회 |
 |---|---|---|---|---|---|---|
-| 노쇼 (별도 누적) | 경고 | 30일 예약 제한 | 90일 예약 제한 | 영구 이용정지 | | |
-| 노쇼 외 (당일 취소·정리 미흡·기타 **통합** 누적) | 경고 | 7일 | 14일 | 30일 | 180일 | 영구 이용정지 |
+| 예약부도 (별도 누적) | 경고 | 30일 예약 제한 | 90일 예약 제한 | 영구 이용정지 | | |
+| 예약부도 외 (당일 취소·정리 미흡·기타 **통합** 누적) | 경고 | 7일 | 14일 | 30일 | 180일 | 영구 이용정지 |
 
 - 위반이 기록되는 **같은 트랜잭션**에서 해당 구분의 유효(철회되지 않은) 위반 수를 세어 그 단계의 제재를 저장
 - 제재 기간은 **제재가 적용된 시점부터** 계산 (예: 12-10 12:10 적용 7일 → 12-17 12:10까지)
@@ -161,7 +161,7 @@ sanctions (id, user_id FK, track[NO_SHOW|GENERAL], level, kind[WARNING|RESTRICTI
 | 취소 / 취소 요청 | 신청자 본인 | 시작 전. PENDING → 즉시 취소, APPROVED → 취소 요청 | 403 / 409 TOO_LATE |
 | 승인 취소 | MANAGER | CANCEL_REQUESTED. 당일 취소 위반을 함께 기록하려면 당일 요청이어야 함(아니면 전체 거절) | 403 / 409 |
 | 취소 요청 반려 | MANAGER | CANCEL_REQUESTED, 사유 필수 → 다시 APPROVED | 400 / 403 / 409 |
-| No-Show 처리 | MANAGER | APPROVED, 이용 시작 시각 이후 → NO_SHOW + 노쇼 위반 | 403 / 409 NOT_STARTED |
+| No-Show 처리 | MANAGER | APPROVED, 이용 시작 시각 이후 → NO_SHOW + 예약부도 위반 | 403 / 409 NOT_STARTED |
 | 위반 기록 | MANAGER | 유형별 조건(5-1), 같은 예약·유형 중복 불가 | 400 / 403 / 409 |
 | 위반 철회 | MANAGER | 유효(ACTIVE) 위반, 사유 필수 | 403 / 409 |
 | 승인 | MANAGER | PENDING, 시작 전, 강의실 활성, 트랜잭션 안에서 APPROVED 겹침 재확인 → **겹치는 PENDING 자동 거절(안내문)** | 403 / 409 |
@@ -180,7 +180,7 @@ sanctions (id, user_id FK, track[NO_SHOW|GENERAL], level, kind[WARNING|RESTRICTI
 1. **승인**: 예약 APPROVED + 이력 + 겹치는 PENDING N건 REJECTED + AUTO_REJECT 이력 N건
 2. **강의실 비활성화**: 강의실 상태 + 예정 예약 일괄 처리 + 이력
 3. **승인 취소 + 당일 취소 위반**: 예약 REVOKED + 이력 + 위반 (위반 조건이 안 맞으면 전체 롤백)
-4. **No-Show 처리**: 예약 NO_SHOW + 이력 + 노쇼 위반
+4. **No-Show 처리**: 예약 NO_SHOW + 이력 + 예약부도 위반
 5. **거절된 이메일 재가입**: 기존 계정 상태 재확인 + 덮어쓰기
 6. 그 밖의 모든 상태 변경: 상태 + 이력
 
@@ -202,7 +202,7 @@ sanctions (id, user_id FK, track[NO_SHOW|GENERAL], level, kind[WARNING|RESTRICTI
 | POST | /api/reservations/:id/cancel | 본인 | 취소(대기) / 취소 요청(승인) |
 | POST | /api/reservations/:id/cancel-approve | MANAGER | 승인 취소 {sameDayViolation} |
 | POST | /api/reservations/:id/cancel-deny | MANAGER | 취소 요청 반려 {reason} |
-| POST | /api/reservations/:id/no-show | MANAGER | No-Show 처리 + 노쇼 위반 |
+| POST | /api/reservations/:id/no-show | MANAGER | No-Show 처리 + 예약부도 위반 |
 | POST | /api/reservations/:id/violations | MANAGER | 위반 기록 {type, description} |
 | GET | /api/manage/violations?status=&userId= | MANAGER | 위반 이력 목록 |
 | GET | /api/manage/users/:id/violations | MANAGER | 회원별 위반·제재 |

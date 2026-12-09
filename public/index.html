@@ -255,7 +255,7 @@
       <button class="primary" @click="startProxyCreate()">+ 예약 등록</button>
       <select v-model="manageFilter.status" @change="loadManage">
         <option value="PENDING">승인 대기</option><option value="CANCEL_REQUESTED">취소 요청</option>
-        <option value="APPROVED">승인 · 이용 완료</option><option value="NO_SHOW">No-Show</option><option value="REVOKED">승인 취소</option>
+        <option value="APPROVED">승인 · 이용 완료</option><option value="NO_SHOW">예약부도(No-Show)</option><option value="REVOKED">승인 취소</option>
         <option value="REJECTED">거절</option><option value="CANCELLED">취소</option><option value="">전체</option>
       </select>
       <input type="date" v-model="manageFilter.date" @change="loadManage">
@@ -290,7 +290,7 @@
               <button class="ghost" @click="denyCancel(r)" :disabled="busy">반려</button>
             </template>
             <button v-if="['PENDING', 'APPROVED', 'CANCEL_REQUESTED'].includes(r.status) && !isStarted(r)" class="ghost" @click="startManageEdit(r)" :disabled="busy">수정</button>
-            <button v-if="r.status === 'APPROVED' && isStarted(r)" class="danger" @click="noShow(r)" :disabled="busy">No-Show</button>
+            <button v-if="r.status === 'APPROVED' && isStarted(r)" class="danger" @click="noShow(r)" :disabled="busy">예약부도</button>
             <button v-if="['APPROVED', 'CANCEL_REQUESTED', 'REVOKED', 'NO_SHOW'].includes(r.status)" class="ghost" @click="openViolation(r)">위반 기록</button>
           </td>
         </tr>

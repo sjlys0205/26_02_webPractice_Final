@@ -59,7 +59,7 @@ for (let d = 0; d < 3; d++) {
     }
   });
 }
-// 이용 내역·위반 시연: 어제 이학생의 이용 완료 1건(정리 미흡 → 경고)·No-Show 1건(노쇼 → 경고),
+// 이용 내역·위반 시연: 어제 이학생의 이용 완료 1건(정리 미흡 → 경고)·No-Show 1건(예약부도 → 경고),
 // 최학생의 이용 완료 1건(정리 미흡 + 기타 → 통합 2회, 7일 예약 제한), 내일 박학생의 취소 요청 1건
 const yesterday = addDays(today, -1), tomorrow = addDays(today, 1);
 if (!db.prepare('SELECT COUNT(*) AS n FROM reservations WHERE date = ?').get(yesterday).n) {

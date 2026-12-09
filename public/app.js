@@ -133,7 +133,7 @@ createApp({
     roleLabel(role) { return { STUDENT: '학생', STAFF: '교직원', MANAGER: '담당자', ADMIN: '관리자' }[role] || role; },
     actionLabel(action) {
       return { APPLY: '신청', UPDATE: '수정', CANCEL: '취소', APPROVE: '승인', REJECT: '거절', AUTO_REJECT: '자동 거절', ROOM_CLOSED: '강의실 운영 중지',
-        CANCEL_REQUEST: '취소 요청', CANCEL_APPROVE: '승인 취소', CANCEL_DENY: '취소 요청 반려', NO_SHOW: 'No-Show', SANCTION: '제재로 취소',
+        CANCEL_REQUEST: '취소 요청', CANCEL_APPROVE: '승인 취소', CANCEL_DENY: '취소 요청 반려', NO_SHOW: '예약부도(No-Show)', SANCTION: '제재로 취소',
         MANAGE_UPDATE: '담당자 수정' }[action] || action;
     },
     // ── 관리자: 담당자 계정 생성, 회원 정보 수정 ──
@@ -161,7 +161,7 @@ createApp({
       this.flash = { text, kind }; clearTimeout(this.flashTimer);
       this.flashTimer = setTimeout(() => (this.flash.text = ''), text.length > 60 ? 12000 : 6000); // 제재 결과처럼 긴 안내는 더 오래 표시
     },
-    /** 위반 기록 응답 → "이학생 님 · 노쇼 외 위반(통합) 2회 → 7일 예약 제한(~12-17 12:10) · 예약 2건 자동 취소" */
+    /** 위반 기록 응답 → "이학생 님 · 예약부도 외 위반(통합) 2회 → 7일 예약 제한(~12-17 12:10) · 예약 2건 자동 취소" */
     sanctionResult(violation) {
       const s = violation?.sanction;
       if (!s) return '';
@@ -404,13 +404,13 @@ createApp({
       }, '취소 요청을 반려했습니다. 예약은 승인 상태로 유지됩니다.');
     },
     async noShow(r) {
-      const description = prompt(`${r.userName} 님 예약을 No-Show 처리합니다. 노쇼 위반이 함께 기록됩니다.\n확인 내용(선택):`, '');
+      const description = prompt(`${r.userName} 님 예약을 예약부도(No-Show) 처리합니다. 예약부도 위반이 함께 기록됩니다.\n확인 내용(선택):`, '');
       if (description === null) return;
       await this.run(async () => {
         const result = await this.api(`/api/reservations/${r.id}/no-show`, { method: 'POST', body: description.trim() ? { description: description.trim() } : {} });
         await this.loadManage();
         return result;
-      }, result => 'No-Show 처리하고 노쇼 위반을 기록했습니다.' + this.sanctionResult(result.violation));
+      }, result => '예약부도(No-Show) 처리하고 위반을 기록했습니다.' + this.sanctionResult(result.violation));
     },
     openViolation(r) {
       this.violationTarget = r;
