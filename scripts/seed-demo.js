@@ -7,11 +7,14 @@ import { kstParts, addDays, kstInstant } from '../src/time.js';
 import { inTransaction } from '../src/transaction.js';
 import { createRepository } from '../src/repository.js';
 import { recordViolation } from '../src/violation-service.js';
+import { agreementFor } from '../src/rules.js';
 
 const db = openDb(process.env.DB_PATH || defaultDbPath);
 const userId = email => db.prepare('SELECT id FROM users WHERE email = ?').get(email)?.id;
 const roomId = name => db.prepare('SELECT id FROM rooms WHERE name = ?').get(name)?.id;
 const staff = userId('staff1@campus.test'), s1 = userId('student1@campus.test'), s2 = userId('student2@campus.test'), manager = userId('manager@campus.test');
+// 시연 예약도 신청자가 이용 규정에 동의한 것으로 기록
+const agreementVersion = (user, end) => { const a = agreementFor(user === staff ? 'STAFF' : 'STUDENT', end); return `${a.kind}/${a.version}`; };
 const [s3, s4, s5, s6] = [3, 4, 5, 6].map(n => userId(`student${n}@campus.test`));
 const repo = createRepository(db);
 const now = () => new Date();
@@ -38,7 +41,7 @@ const plan = [
 
 const today = kstParts(new Date()).date;
 const insert = db.prepare(`INSERT INTO reservations (room_id, user_id, date, start_hour, end_hour, title, category, headcount, status,
-  night_pledge_version, night_pledge_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  agreement_version, agreed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
 const history = db.prepare(`INSERT INTO reservation_history (reservation_id, actor_id, action, from_status, to_status) VALUES (?, ?, ?, ?, ?)`);
 let added = 0;
 for (let d = 0; d < 3; d++) {
@@ -46,9 +49,8 @@ for (let d = 0; d < 3; d++) {
   if (db.prepare('SELECT COUNT(*) AS n FROM reservations WHERE date = ?').get(date).n) { console.log(`${date}: 이미 예약이 있어 건너뜀`); continue; }
   inTransaction(db, () => {
     for (const [room, start, end, title, category, headcount, user, status] of plan) {
-      const night = end > 19;
       const id = Number(insert.run(roomId(room), user, date, start, end, title, category, headcount, 'PENDING',
-        night ? '2026-12-v1' : null, night ? new Date().toISOString() : null).lastInsertRowid);
+        agreementVersion(user, end), new Date().toISOString()).lastInsertRowid);
       history.run(id, user, 'APPLY', null, 'PENDING');
       if (['302호(세미나실2)', '304호(세미나실3)', '그룹스터디룸 A'].includes(room)) repo.setMembers(id, membersOf[user]);
       if (status === 'APPROVED') {

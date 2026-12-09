@@ -2,7 +2,7 @@
 // 상태 변경과 이력 저장을 하나의 트랜잭션으로 묶습니다.
 import { AppError, conflict, forbidden, invalidState, missing } from './errors.js';
 import { inTransaction } from './transaction.js';
-import { MEMBER_ROOM_TYPES, NIGHT_PLEDGE, OCCUPYING, POLICY, RESERVER_ROLES, ROOM_TYPES, SLOT_TAKEN_MESSAGE, displayStatus, minMembers, isOperator } from './rules.js';
+import { AGREEMENT_REQUIRED_MESSAGE, MEMBER_ROOM_TYPES, OCCUPYING, agreementFor, POLICY, RESERVER_ROLES, ROOM_TYPES, SLOT_TAKEN_MESSAGE, displayStatus, minMembers, isOperator } from './rules.js';
 import { addDays, hasStarted, kstParts } from './time.js';
 import { cancelledOnSameDay, recordViolation } from './violation-service.js';
 import { assertCanReserve } from './sanction-service.js';
@@ -19,7 +19,7 @@ export function createReservationService(repo, now = () => new Date()) {
   /**
    * 신청·수정 공통 규칙. 트랜잭션 안에서 호출해 DB의 최신 상태를 기준으로 판단합니다.
    * @param actor 예약 주인(신청자)
-   * @param input 완성된 예약 값 {roomId, date, startHour, endHour, title, category, headcount, nightPledge}
+   * @param input 완성된 예약 값 {roomId, date, startHour, endHour, title, category, headcount}
    * @param exceptId 수정 중인 예약 자신은 중복 검사에서 제외
    */
   function checkReservationRules(actor, input, exceptId = 0) {
@@ -36,10 +36,6 @@ export function createReservationService(repo, now = () => new Date()) {
     // ① 운영 시간: 09~23시, 1시간 단위
     if (input.startHour < POLICY.openHour || input.endHour > POLICY.nightEndHour || input.startHour >= input.endHour) {
       throw new AppError(400, 'OUT_OF_HOURS', `이용 시간은 ${POLICY.openHour}시~${POLICY.nightEndHour}시 사이이며, 시작이 종료보다 빨라야 합니다.`);
-    }
-    // ② 18시 이후 이용은 야간 이용 서약서 동의 필수
-    if (input.endHour > POLICY.dayEndHour && input.nightPledge !== true) {
-      throw new AppError(400, 'NIGHT_PLEDGE_REQUIRED', `${POLICY.dayEndHour}시 이후 이용은 야간 이용 서약서에 동의해야 합니다.`);
     }
     // ③ 예약 가능 기간: 아직 시작하지 않은 시간 ~ 오늘부터 30일 이내
     const current = now();
@@ -117,14 +113,13 @@ export function createReservationService(repo, now = () => new Date()) {
     if (repo.roomOverlaps(input.roomId, input.date, input.startHour, input.endHour, OCCUPYING, exceptId).length) throw slotTaken();
     return members;
   }
-  const noPledge = { nightPledgeVersion: null, nightPledgeAt: null };
+  const noAgreement = { agreementVersion: null, agreedAt: null };
 
   /** 기존 예약 값 + 바꿀 값. 이용자 목록을 따로 보내지 않았으면 기존 목록 유지(세미나실·스터디룸을 유지하는 경우에만) */
   function mergePatch(current, patch) {
     const merged = {
       roomId: current.roomId, date: current.date, startHour: current.startHour, endHour: current.endHour,
       title: current.title, category: current.category, headcount: current.headcount,
-      nightPledge: current.nightPledgeVersion !== null,
       ...patch,
     };
     if (patch.companions === undefined) {
@@ -136,9 +131,15 @@ export function createReservationService(repo, now = () => new Date()) {
     return merged;
   }
 
-  const pledgeFields = input => input.endHour > POLICY.dayEndHour
-    ? { nightPledgeVersion: NIGHT_PLEDGE.version, nightPledgeAt: now().toISOString() }
-    : { nightPledgeVersion: null, nightPledgeAt: null };
+  /**
+   * 이용 규정 동의: 이용자 본인의 신청·수정은 매번 동의(agreement: true)가 있어야 저장합니다.
+   * 동의서는 신분(학생·교직원) × 주간·야간으로 나뉘며, 동의한 종류/버전과 시각을 예약에 남깁니다.
+   */
+  function agreementFields(actor, input) {
+    if (input.agreement !== true) throw new AppError(400, 'AGREEMENT_REQUIRED', AGREEMENT_REQUIRED_MESSAGE);
+    const { kind, version } = agreementFor(actor.role, input.endHour);
+    return { agreementVersion: `${kind}/${version}`, agreedAt: now().toISOString() };
+  }
 
   /** 승인(또는 승인 예약 이동) 직후: 같은 강의실·시간의 대기 신청을 안내문과 함께 자동 거절 */
   function autoRejectOverlaps(actor, reservation, causeHistoryId) {
@@ -177,9 +178,10 @@ export function createReservationService(repo, now = () => new Date()) {
     apply(actor, input) {
       if (!RESERVER_ROLES.includes(actor.role)) throw forbidden();
       return view(tx(() => {
+        const agreed = agreementFields(actor, input);
         assertCanReserve(repo, now, actor.id);
         const members = checkReservationRules(actor, input);
-        const created = repo.insertReservation({ ...input, userId: actor.id, ...pledgeFields(input) });
+        const created = repo.insertReservation({ ...input, userId: actor.id, ...agreed });
         if (members) repo.setMembers(created.id, members);
         repo.addHistory({ reservationId: created.id, actorId: actor.id, action: 'APPLY', toStatus: 'PENDING' });
         return created;
@@ -198,8 +200,9 @@ export function createReservationService(repo, now = () => new Date()) {
         assertCanReserve(repo, now, actor.id);
         // 수정 시점의 신분 기준으로 다시 검사합니다(신분 변경 이후 수정하는 경우 포함).
         const merged = mergePatch(current, patch);
+        const agreed = agreementFields(actor, merged);
         const members = checkReservationRules(actor, merged, current.id);
-        const updated = repo.updateReservation(current.id, { ...merged, ...pledgeFields(merged) });
+        const updated = repo.updateReservation(current.id, { ...merged, ...agreed });
         repo.setMembers(current.id, members ?? []);
         repo.addHistory({ reservationId: current.id, actorId: actor.id, action: 'UPDATE', fromStatus: 'PENDING', toStatus: 'PENDING' });
         return updated;
@@ -222,7 +225,7 @@ export function createReservationService(repo, now = () => new Date()) {
           throw new AppError(400, 'BAD_INPUT', '신청자는 활성 상태의 학생·교직원 계정이어야 합니다.');
         }
         const members = checkOfficeRules(owner, input);
-        const created = repo.insertReservation({ ...input, userId: owner.id, ...noPledge, enteredBy: actor.id });
+        const created = repo.insertReservation({ ...input, userId: owner.id, ...noAgreement, enteredBy: actor.id });
         if (members) repo.setMembers(created.id, members);
         repo.addHistory({ reservationId: created.id, actorId: actor.id, action: 'APPLY', toStatus: 'PENDING', reason: '담당부서 입력' });
         if (!approve) return { reservation: view(created), autoRejected: [] };
@@ -252,10 +255,9 @@ export function createReservationService(repo, now = () => new Date()) {
         // 담당부서 입력 예약은 등록 때와 같은 최소 검사, 이용자 신청 예약은 신청자 기준 전체 규칙
         const office = current.enteredBy !== null;
         const members = office ? checkOfficeRules(owner, merged, current.id) : checkReservationRules(owner, merged, current.id);
-        const keepPledge = current.nightPledgeVersion && merged.endHour > POLICY.dayEndHour;
-        const pledge = office ? noPledge
-          : keepPledge ? { nightPledgeVersion: current.nightPledgeVersion, nightPledgeAt: current.nightPledgeAt } : pledgeFields(merged);
-        const updated = repo.updateReservation(current.id, { ...merged, ...pledge });
+        // 담당자 수정은 신청자가 신청 때 동의한 기록을 그대로 둡니다(담당부서 입력은 동의 기록 없음).
+        const agreement = { agreementVersion: current.agreementVersion, agreedAt: current.agreedAt };
+        const updated = repo.updateReservation(current.id, { ...merged, ...agreement });
         repo.setMembers(current.id, members ?? []);
         const historyId = repo.addHistory({
           reservationId: current.id, actorId: actor.id, action: 'MANAGE_UPDATE', fromStatus: current.status, toStatus: current.status, reason,

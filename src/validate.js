@@ -45,7 +45,7 @@ export function date(value, label = '날짜') {
   return value;
 }
 
-const RESERVATION_KEYS = ['roomId', 'date', 'startHour', 'endHour', 'title', 'category', 'headcount', 'nightPledge', 'companions'];
+const RESERVATION_KEYS = ['roomId', 'date', 'startHour', 'endHour', 'title', 'category', 'headcount', 'agreement', 'companions'];
 
 /**
  * 이메일 형식 검사(소문자로 정규화). 가입·로그인·관리자의 담당자 계정 생성·회원 정보 수정에 공통 사용.
@@ -107,9 +107,9 @@ export function reservationInput(body, { partial = false } = {}) {
     out.category = body.category;
   }
   if (body.headcount !== undefined) out.headcount = integer(body.headcount, '인원', 1, 1000);
-  if (body.nightPledge !== undefined) {
-    if (typeof body.nightPledge !== 'boolean') throw bad('야간 서약 동의 여부는 true/false여야 합니다.');
-    out.nightPledge = body.nightPledge;
+  if (body.agreement !== undefined) {
+    if (typeof body.agreement !== 'boolean') throw bad('이용 규정 동의 여부는 true/false여야 합니다.');
+    out.agreement = body.agreement;
   }
   if (body.companions !== undefined) out.companions = companions(body.companions);
   return out;

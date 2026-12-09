@@ -11,7 +11,7 @@ createApp({
       flash: { text: '', kind: 'info' },
       token: sessionStorage.getItem(TOKEN_KEY) || '',
       user: null,
-      policies: { categories: {}, statuses: {}, nightPledge: { items: [] }, openHour: 9, dayEndHour: 18, nightEndHour: 23, maxDaysAhead: 30, studentMaxHoursPerDay: 3, today: '' },
+      policies: { categories: {}, statuses: {}, agreements: {}, openHour: 9, dayEndHour: 18, nightEndHour: 23, maxDaysAhead: 30, studentMaxHoursPerDay: 3, today: '' },
       rooms: [],
       dash: null,
       dashDate: '',
@@ -27,7 +27,8 @@ createApp({
       applicantSearch: '',
       editUserForm: null,        // 관리자: 회원 정보 수정 창
       managerForm: { email: '', name: '', memberNo: '', department: '', password: '' },
-      showPledge: false,
+      agreeDialog: null,         // 이용 규정 동의 창 { agreement, body } — 신청·수정 저장 직전
+      showDisagree: false,       // 미동의 안내
       mine: [],
       histories: {},
       managed: [],
@@ -82,7 +83,7 @@ createApp({
     endHours() { return range(this.form.startHour + 1, this.policies.nightEndHour + 1); },
     /** 담당부서 입력(신청자 지정 등록·그 예약의 수정): 중복 시간대만 검사 */
     officeMode() { return !!this.proxyCreate || !!this.manageEdit?.office; },
-    needsPledge() { return !this.officeMode && this.form.endHour > this.policies.dayEndHour; },
+    isNight() { return this.form.endHour > this.policies.dayEndHour; },
     overStudentLimit() { return !this.officeMode && this.formRole === 'STUDENT' && this.form.endHour - this.form.startHour > this.policies.studentMaxHoursPerDay; },
     maxDate() { return this.policies.today ? addDays(this.policies.today, this.policies.maxDaysAhead) : ''; },
     /** 담당자 목록에서 같은 강의실·날짜에 시간이 겹치는 대기 신청 표시 */
@@ -98,7 +99,6 @@ createApp({
 
   watch: {
     'form.startHour'(start) { if (this.form.endHour <= start) this.form.endHour = start + 1; },
-    needsPledge(required) { if (required && !this.form.nightPledge) this.showPledge = true; },
   },
 
   async mounted() {
@@ -115,7 +115,7 @@ createApp({
 
   methods: {
     blankForm() {
-      return { roomId: '', date: this.policies?.today || '', startHour: 10, endHour: 11, title: '', category: 'STUDY', headcount: 1, nightPledge: false, companions: [] };
+      return { roomId: '', date: this.policies?.today || '', startHour: 10, endHour: 11, title: '', category: 'STUDY', headcount: 1, companions: [] };
     },
     allowedFor(room, role = this.user?.role) {
       if (role === 'STUDENT') return room.allowStudent;
@@ -279,12 +279,24 @@ createApp({
     async loadRooms() { this.rooms = await this.api('/api/rooms'); },
     resetForm() { this.form = this.blankForm(); this.editingId = null; this.manageEdit = null; this.manageReason = ''; this.proxyCreate = null; this.applicantSearch = ''; },
     async submitReservation() {
-      if (this.needsPledge && !this.form.nightPledge) { this.showPledge = true; return; }
       const { companions, ...rest } = this.form;
       const body = { ...rest, title: this.form.title.trim() };
       if (this.needsMembers) { body.companions = companions; body.headcount = companions.length + 1; }
       if (this.manageEdit) return this.submitManageEdit(body);
       if (this.proxyCreate) return this.submitProxyCreate(body);
+      // 이용자 본인의 신청·수정: 저장 직전에 신분·주간/야간에 맞는 이용 규정 동의를 받음
+      const kind = `${this.isNight ? 'NIGHT' : 'DAY'}_${this.user.role === 'STUDENT' ? 'STUDENT' : 'STAFF'}`;
+      this.agreeDialog = { agreement: this.policies.agreements[kind], body };
+    },
+    /** 동의 → 저장 실행 */
+    async agreeAndSave() {
+      const body = { ...this.agreeDialog.body, agreement: true };
+      this.agreeDialog = null;
+      await this.saveReservation(body);
+    },
+    /** 미동의 → 저장하지 않고 안내 */
+    disagree() { this.agreeDialog = null; this.showDisagree = true; },
+    async saveReservation(body) {
       await this.run(async () => {
         if (this.editingId) await this.api(`/api/reservations/${this.editingId}`, { method: 'PATCH', body });
         else await this.api('/api/reservations', { method: 'POST', body });
@@ -331,7 +343,7 @@ createApp({
     },
     startEdit(r) {
       this.editingId = r.id;
-      this.form = { roomId: r.roomId, date: r.date, startHour: r.startHour, endHour: r.endHour, title: r.title, category: r.category, headcount: r.headcount, nightPledge: !!r.nightPledgeVersion,
+      this.form = { roomId: r.roomId, date: r.date, startHour: r.startHour, endHour: r.endHour, title: r.title, category: r.category, headcount: r.headcount,
         companions: (r.members || []).map(m => ({ name: m.name, memberNo: m.memberNo })) };
       this.tab = 'apply';
     },

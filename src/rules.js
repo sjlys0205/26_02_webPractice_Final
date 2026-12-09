@@ -98,17 +98,38 @@ export const minMembers = capacity => Math.ceil(capacity / 2);
 export const SLOT_TAKEN_MESSAGE =
   '이미 예약된 내용이 있습니다. 공식 행사 등으로 이용이 필요한 경우 담당 부서에 문의해주세요.';
 
-export const NIGHT_PLEDGE = Object.freeze({
-  version: '2026-12-v1',
-  title: '야간 이용 서약서',
-  items: [
-    '19시 이후 강의실 이용 시 건물 출입 규정과 담당 부서의 안내를 따릅니다.',
-    '이용 인원은 신청한 인원을 넘지 않으며, 외부인을 동반하지 않습니다.',
-    '이용 후 전등·냉난방기·빔프로젝터를 끄고 문단속을 확인합니다.',
-    '시설 파손·분실이 발생하면 즉시 담당 부서에 알리고 책임을 집니다.',
-    '23시 이전에 퇴실하며, 규정 위반 시 이후 예약이 제한될 수 있습니다.',
-  ],
-});
+// 이용 규정 동의서: 모든 이용자 신청·수정 직전에 동의를 받습니다. 신분(학생·교직원) × 주간·야간(19시 이후로 이어지는 예약) 4종
+const AGREEMENT_VERSION = '2026-12-v1';
+const ladderText = track => SANCTION_TRACKS[track].ladder
+  .map((step, i) => `${i + 1}회 ${step.kind === 'RESTRICTION' ? `${step.days}일 예약 제한` : step.kind === 'WARNING' ? '경고' : '영구 이용정지'}`)
+  .join(' · ');
+function buildAgreement(role, night) {
+  const student = role === 'STUDENT';
+  return Object.freeze({
+    kind: `${night ? 'NIGHT' : 'DAY'}_${student ? 'STUDENT' : 'STAFF'}`,
+    version: AGREEMENT_VERSION,
+    title: `${night ? '야간예약' : '일반예약'} 이용 규정 (${student ? '학생' : '교직원'})`,
+    intro: '신청자는 아래 사항을 준수하여야 합니다.',
+    rules: [
+      { text: '대여가 승인된 내용에 대하여 변동이 생긴 경우 즉시 담당부서에 통보하거나 신청 내용을 변경하여 대여 현황이 현행화 되도록 하여야 합니다.' },
+      { text: '대여가 승인된 경우 해당 공간을 승인된 내용에 맞춰 실제 이용을 하여야 합니다.',
+        note: student ? '(이용시작시간-10분~이용시작시간+20분 이내 예약 페이지에서 체크인 버튼을 눌러 체크인 필수)' : null },
+      { text: '대여 공간의 기자재 및 비품을 사용하는 경우 파손되지 않도록 주의를 기울여야 합니다.' },
+      ...(night ? [{ text: '야간에 공간 이용 시 큰 소음이 발생하지 않도록 유의하여야 합니다.' }] : []),
+      { text: '공간을 모두 이용 한 뒤 다음 사항을 이행하고 이행여부를 확인하여야 합니다.',
+        sub: ['사용한 공간의 창문 닫기', '사용한 공간에 켜져있는 모든 기자재 전원 끄기', '사용한 공간에 켜져있는 모든 냉·난방기 전원 끄기', '사용한 공간에 켜져있는 모든 전등 끄기'] },
+    ],
+    sanctionIntro: '위 규정을 준수하지 않은 경우 아래와 같은 제재가 적용됩니다.',
+    sanctions: Object.keys(SANCTION_TRACKS).map(track => `${SANCTION_TRACKS[track].label}: ${ladderText(track)}`),
+    closing: '신청자 본인은 위 내용을 준수할 것을 확인하였으며, 준수하지 않은 경우 그에 따른 어떤 불이익도 감수하겠습니다.',
+  });
+}
+export const AGREEMENTS = Object.freeze(Object.fromEntries(
+  ['STUDENT', 'STAFF'].flatMap(role => [false, true].map(night => buildAgreement(role, night))).map(a => [a.kind, a])));
+/** 신청자 신분과 종료 시각으로 받을 동의서 */
+export const agreementFor = (role, endHour) =>
+  AGREEMENTS[`${endHour > POLICY.dayEndHour ? 'NIGHT' : 'DAY'}_${role === 'STUDENT' ? 'STUDENT' : 'STAFF'}`];
+export const AGREEMENT_REQUIRED_MESSAGE = '이용 규정에 동의하지 않으면 예약을 할 수 없습니다.';
 
 /** 1시간 = 1교시. 9시 → 1교시(09:00~09:50) … 18시 → 10교시, 19시 이후는 야간 */
 export function periods() {
@@ -121,8 +142,8 @@ export function periods() {
       // 예시 대시보드처럼 10교시(18:00)까지는 교시, 19시부터는 야간으로 표기합니다.
       label: period <= 10 ? `${period}교시` : `야간`,
       time: `${hh}:00-${hh}:50`,
-      // 19시 이후(야간) 이용은 야간 서약이 필요합니다.
-      pledgeRequired: hour >= POLICY.dayEndHour,
+      // 19시 이후는 야간 시간대(야간예약 이용 규정 적용)
+      night: hour >= POLICY.dayEndHour,
     });
   }
   return list;

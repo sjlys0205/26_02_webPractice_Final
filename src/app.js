@@ -9,7 +9,7 @@ import { createUserService } from './user-service.js';
 import { createViolationService } from './violation-service.js';
 import { createUsageService } from './usage-service.js';
 import { AppError, bad, missing } from './errors.js';
-import { ACCOUNT_STATUSES, CATEGORIES, NIGHT_PLEDGE, POLICY, ROLES, ROOM_TYPES, STATUSES, VIOLATION_TYPES, periods, MEMBER_ROOM_TYPES, SANCTION_KINDS, SANCTION_TRACKS, OPERATOR_ROLES } from './rules.js';
+import { ACCOUNT_STATUSES, CATEGORIES, AGREEMENTS, POLICY, ROLES, ROOM_TYPES, STATUSES, VIOLATION_TYPES, periods, MEMBER_ROOM_TYPES, SANCTION_KINDS, SANCTION_TRACKS, OPERATOR_ROLES } from './rules.js';
 import { kstParts } from './time.js';
 import * as v from './validate.js';
 
@@ -45,7 +45,7 @@ export function createApp({ db, secret, now = () => new Date(), wrapRepo = repo 
   // ── 공개 API ───────────────────────────────────────────────
   app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
   app.get('/api/policies', (_req, res) => res.json({
-    ...POLICY, today: kstParts(now()).date, periods: periods(), nightPledge: NIGHT_PLEDGE, categories: CATEGORIES, roles: ROLES, statuses: STATUSES,
+    ...POLICY, today: kstParts(now()).date, periods: periods(), agreements: AGREEMENTS, categories: CATEGORIES, roles: ROLES, statuses: STATUSES,
     roomTypes: ROOM_TYPES, accountStatuses: ACCOUNT_STATUSES, violationTypes: VIOLATION_TYPES,
     memberRoomTypes: MEMBER_ROOM_TYPES, sanctionTracks: SANCTION_TRACKS, sanctionKinds: SANCTION_KINDS,
   }));

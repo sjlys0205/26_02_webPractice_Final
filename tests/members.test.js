@@ -40,7 +40,7 @@ test('P03 수정: 이용자 목록을 보내지 않으면 유지, 줄이면 최�
   const f = await fixture(t);
   const created = await f.apply('student1', { roomId: 11, companions: PEOPLE.slice(1, 3) });
   assert.equal(created.status, 201, JSON.stringify(created.data));
-  const patch = body => f.request(`/api/reservations/${created.data.id}`, { token: f.tokens.student1, method: 'PATCH', body });
+  const patch = body => f.request(`/api/reservations/${created.data.id}`, { token: f.tokens.student1, method: 'PATCH', body: { ...body, agreement: true } });
   const moved = await patch({ startHour: 13, endHour: 15 });
   assert.equal(moved.status, 200, JSON.stringify(moved.data));
   assert.equal(moved.data.members.length, 2, '기존 이용자 유지');

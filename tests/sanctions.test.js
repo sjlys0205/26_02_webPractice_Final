@@ -48,7 +48,7 @@ test('S01 노쇼 외 통합 2회 → 7일 예약 제한: 기간 안의 대기·�
   assert.equal(blocked.status, 403);
   assert.equal(blocked.data.code, 'RESERVATION_RESTRICTED');
   assert.match(blocked.data.message, /2026-12-17 12:10까지/);
-  const edit = await f.request(`/api/reservations/${after}`, { token: f.tokens.student1, method: 'PATCH', body: { startHour: 11, endHour: 12 } });
+  const edit = await f.request(`/api/reservations/${after}`, { token: f.tokens.student1, method: 'PATCH', body: { startHour: 11, endHour: 12, agreement: true } });
   assert.equal(edit.data.code, 'RESERVATION_RESTRICTED', '제한 중에는 수정도 불가');
 
   const mine = (await f.request('/api/me/violations', { token: f.tokens.student1 })).data.sanction;

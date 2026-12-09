@@ -13,7 +13,7 @@ const USER_SELECT = `SELECT u.id, u.email, u.name, u.member_no AS memberNo, u.ro
 const RESERVATION_SELECT = `SELECT r.id, r.room_id AS roomId, rm.name AS roomName, rm.location, rm.room_type AS roomType, rm.allow_student AS roomAllowStudent, rm.allow_staff AS roomAllowStaff,
   r.user_id AS userId, u.name AS userName, u.member_no AS userMemberNo, u.role AS userRole,
   r.date, r.start_hour AS startHour, r.end_hour AS endHour, r.title, r.category, r.headcount,
-  r.status, r.reject_reason AS rejectReason, r.night_pledge_version AS nightPledgeVersion, r.night_pledge_at AS nightPledgeAt, r.cancel_requested_at AS cancelRequestedAt, r.checked_in_at AS checkedInAt,
+  r.status, r.reject_reason AS rejectReason, r.agreement_version AS agreementVersion, r.agreed_at AS agreedAt, r.cancel_requested_at AS cancelRequestedAt, r.checked_in_at AS checkedInAt,
   r.entered_by AS enteredBy, eb.name AS enteredByName,
   r.created_at AS createdAt, r.updated_at AS updatedAt
   FROM reservations r JOIN rooms rm ON rm.id = r.room_id JOIN users u ON u.id = r.user_id LEFT JOIN users eb ON eb.id = r.entered_by`;
@@ -136,17 +136,17 @@ export function createRepository(db) {
     },
 
     // ── 예약 변경 ───────────────────────────────────────────
-    insertReservation({ roomId, userId, date, startHour, endHour, title, category, headcount, nightPledgeVersion, nightPledgeAt, enteredBy = null }) {
+    insertReservation({ roomId, userId, date, startHour, endHour, title, category, headcount, agreementVersion, agreedAt, enteredBy = null }) {
       const result = db.prepare(`INSERT INTO reservations
-        (room_id, user_id, date, start_hour, end_hour, title, category, headcount, night_pledge_version, night_pledge_at, entered_by)
+        (room_id, user_id, date, start_hour, end_hour, title, category, headcount, agreement_version, agreed_at, entered_by)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(roomId, userId, date, startHour, endHour, title, category, headcount, nightPledgeVersion, nightPledgeAt, enteredBy);
+        .run(roomId, userId, date, startHour, endHour, title, category, headcount, agreementVersion, agreedAt, enteredBy);
       return reservation(Number(result.lastInsertRowid));
     },
-    updateReservation(id, { roomId, date, startHour, endHour, title, category, headcount, nightPledgeVersion, nightPledgeAt }) {
+    updateReservation(id, { roomId, date, startHour, endHour, title, category, headcount, agreementVersion, agreedAt }) {
       db.prepare(`UPDATE reservations SET room_id = ?, date = ?, start_hour = ?, end_hour = ?, title = ?, category = ?, headcount = ?,
-        night_pledge_version = ?, night_pledge_at = ?, updated_at = ${NOW} WHERE id = ?`)
-        .run(roomId, date, startHour, endHour, title, category, headcount, nightPledgeVersion, nightPledgeAt, id);
+        agreement_version = ?, agreed_at = ?, updated_at = ${NOW} WHERE id = ?`)
+        .run(roomId, date, startHour, endHour, title, category, headcount, agreementVersion, agreedAt, id);
       return reservation(id);
     },
     /** 자동 처리 대상: 오늘(KST)까지의 승인 예약과 신청자 신분 */

@@ -24,7 +24,7 @@ test('R01 정상: 신청(PENDING) → 승인(APPROVED) → 대시보드 표시, 
 test('R02 정상: 대기 중 수정, 대기 중 본인 취소(즉시), 승인 후에는 취소 요청', async t => {
   const f = await fixture(t);
   const a = await f.apply('student1');
-  const edited = await f.request(`/api/reservations/${a.data.id}`, { token: f.tokens.student1, method: 'PATCH', body: { startHour: 13, endHour: 15 } });
+  const edited = await f.request(`/api/reservations/${a.data.id}`, { token: f.tokens.student1, method: 'PATCH', body: { startHour: 13, endHour: 15, agreement: true } });
   assert.equal(edited.status, 200);
   assert.deepEqual([edited.data.startHour, edited.data.endHour], [13, 15]);
   assert.equal((await f.act('student1', a.data.id, 'cancel')).data.status, 'CANCELLED');
@@ -71,27 +71,42 @@ test('R04 입력: 필수값 누락·잘못된 타입·없는 날짜·모르는 �
 test('R05 운영 시간: 9시 이전·23시 이후·시작≥종료 400, 인원 초과 400, 없는 강의실 404', async t => {
   const f = await fixture(t);
   assert.equal((await f.apply('staff', { startHour: 8, endHour: 10 })).data.code, 'OUT_OF_HOURS');
-  assert.equal((await f.apply('staff', { startHour: 21, endHour: 24, nightPledge: true })).data.code, 'OUT_OF_HOURS');
+  assert.equal((await f.apply('staff', { startHour: 21, endHour: 24 })).data.code, 'OUT_OF_HOURS');
   assert.equal((await f.apply('staff', { startHour: 12, endHour: 12 })).data.code, 'OUT_OF_HOURS');
   assert.equal((await f.apply('staff', { headcount: 41 })).data.code, 'CAPACITY_EXCEEDED');
   assert.equal((await f.apply('staff', { roomId: 999 })).status, 404);
   assert.equal(f.count(), 0);
 });
 
-// ── 야간 이용 서약 ────────────────────────────────────────────
-test('R06 야간: 10교시(18~19시)까지는 일반 이용, 19시 이후로 이어지면 서약 동의 필수', async t => {
+// ── 이용 규정 동의 ────────────────────────────────────────────
+test('R06 이용 규정 동의: 모든 신청에 필수, 신분 × 주간·야간(19시 이후로 이어짐) 동의서 종류를 기록', async t => {
   const f = await fixture(t);
-  const noPledge = await f.apply('staff', { startHour: 18, endHour: 20 });
-  assert.equal(noPledge.status, 400);
-  assert.equal(noPledge.data.code, 'NIGHT_PLEDGE_REQUIRED');
-  assert.equal((await f.apply('staff', { startHour: 18, endHour: 20, nightPledge: false })).data.code, 'NIGHT_PLEDGE_REQUIRED');
-  const ok = await f.apply('staff', { startHour: 19, endHour: 23, nightPledge: true });
-  assert.equal(ok.status, 201);
-  assert.ok(f.row(ok.data.id).night_pledge_version);
-  assert.ok(f.row(ok.data.id).night_pledge_at);
-  const period10 = await f.apply('student1', { startHour: 17, endHour: 19 });
-  assert.equal(period10.status, 201, '10교시(18:00~18:50)에 끝나면 서약 불필요');
-  assert.equal(f.row(period10.data.id).night_pledge_version, null);
+  for (const agreement of [undefined, false]) {
+    const refused = await f.apply('staff', { agreement });
+    assert.equal(refused.status, 400);
+    assert.equal(refused.data.code, 'AGREEMENT_REQUIRED');
+    assert.equal(refused.data.message, '이용 규정에 동의하지 않으면 예약을 할 수 없습니다.');
+  }
+  assert.equal((await f.apply('staff', { agreement: 'yes' })).status, 400, '동의 여부는 true/false');
+  assert.equal(f.count(), 0);
+
+  const kinds = [
+    ['staff', 9, 11, 'DAY_STAFF'],
+    ['staff', 18, 20, 'NIGHT_STAFF'],
+    ['student1', 17, 19, 'DAY_STUDENT'],   // 10교시(18:00~18:50)에 끝나면 주간
+    ['student2', 19, 21, 'NIGHT_STUDENT'],
+  ];
+  for (const [who, startHour, endHour, kind] of kinds) {
+    const ok = await f.apply(who, { roomId: 4, startHour, endHour, headcount: 2 });
+    assert.equal(ok.status, 201, kind);
+    assert.match(f.row(ok.data.id).agreement_version, new RegExp(`^${kind}/`));
+    assert.ok(f.row(ok.data.id).agreed_at);
+  }
+  const policies = (await f.request('/api/policies')).data;
+  assert.deepEqual(Object.keys(policies.agreements).sort(), ['DAY_STAFF', 'DAY_STUDENT', 'NIGHT_STAFF', 'NIGHT_STUDENT']);
+  assert.ok(policies.agreements.DAY_STUDENT.rules.some(r => r.note?.includes('체크인')), '학생 동의서에만 체크인 안내');
+  assert.ok(!policies.agreements.DAY_STAFF.rules.some(r => r.note));
+  assert.ok(policies.agreements.NIGHT_STAFF.rules.some(r => r.text.includes('소음')) && !policies.agreements.DAY_STAFF.rules.some(r => r.text.includes('소음')));
 });
 
 test('R17 대여 가능 대상: 교직원 전용 강의실에 학생 신청 403, 학생 전용 스터디룸에 교직원 신청 403', async t => {
@@ -104,7 +119,7 @@ test('R17 대여 가능 대상: 교직원 전용 강의실에 학생 신청 403,
   const companions = [{ name: '최학생', memberNo: '202600003' }, { name: '정학생', memberNo: '202600004' }];
   assert.equal((await f.apply('student2', { roomId: 11, startHour: 13, endHour: 14, companions })).status, 201);
   const a = await f.apply('student1', { roomId: 3, startHour: 15, endHour: 16 });
-  const moved = await f.request(`/api/reservations/${a.data.id}`, { token: f.tokens.student1, method: 'PATCH', body: { roomId: 10 } });
+  const moved = await f.request(`/api/reservations/${a.data.id}`, { token: f.tokens.student1, method: 'PATCH', body: { roomId: 10, agreement: true } });
   assert.equal(moved.data.code, 'ROOM_ROLE_RESTRICTED', '수정으로 전용 강의실에 옮길 수도 없음');
 });
 
@@ -128,7 +143,7 @@ test('R08 신분: 학생은 하루 합계 3시간까지, 교직원은 제한 없
   assert.equal(over.data.code, 'HOURS_LIMIT_EXCEEDED');
   assert.equal((await f.apply('student1', { roomId: 4, startHour: 13, endHour: 14 })).status, 201, '2 + 1 = 3시간');
   assert.equal((await f.apply('student1', { date: '2026-12-12', startHour: 9, endHour: 12 })).status, 201, '다른 날은 별도');
-  assert.equal((await f.apply('staff', { roomId: 5, startHour: 9, endHour: 23, nightPledge: true })).status, 201, '교직원 14시간');
+  assert.equal((await f.apply('staff', { roomId: 5, startHour: 9, endHour: 23 })).status, 201, '교직원 14시간');
 });
 
 test('R09 신분: 취소·거절된 예약은 학생 시간 합계에서 빠진다', async t => {
@@ -225,15 +240,18 @@ test('R15 거절: 사유가 없거나 너무 짧으면 400, 사유는 저장되�
   assert.equal(mine.data[0].rejectReason, '학과 행사로 사용 예정');
 });
 
-test('R16 수정: 수정도 신청과 같은 규칙을 다시 검사한다 (시간 한도·야간 서약·승인된 시간)', async t => {
+test('R16 수정: 수정도 신청과 같은 규칙을 다시 검사하고, 이용 규정 동의를 다시 받는다', async t => {
   const f = await fixture(t);
   const approved = await f.apply('staff', { roomId: 3, startHour: 14, endHour: 16 });
   await f.act('manager', approved.data.id, 'approve');
   const a = await f.apply('student1', { startHour: 9, endHour: 10 });
-  const patch = body => f.request(`/api/reservations/${a.data.id}`, { token: f.tokens.student1, method: 'PATCH', body });
+  const raw = body => f.request(`/api/reservations/${a.data.id}`, { token: f.tokens.student1, method: 'PATCH', body });
+  const patch = body => raw({ ...body, agreement: true });
+  assert.equal((await raw({ startHour: 18, endHour: 20 })).data.code, 'AGREEMENT_REQUIRED', '수정도 동의 필요');
   assert.equal((await patch({ endHour: 13 })).data.code, 'HOURS_LIMIT_EXCEEDED');
-  assert.equal((await patch({ startHour: 18, endHour: 20 })).data.code, 'NIGHT_PLEDGE_REQUIRED');
   assert.equal((await patch({ startHour: 15, endHour: 16 })).data.code, 'SLOT_TAKEN');
-  assert.equal((await patch({})).status, 400);
+  assert.equal((await raw({})).status, 400);
   assert.deepEqual([f.row(a.data.id).start_hour, f.row(a.data.id).end_hour], [9, 10]);
+  assert.equal((await patch({ startHour: 19, endHour: 21 })).status, 200);
+  assert.match(f.row(a.data.id).agreement_version, /^NIGHT_STUDENT\//, '야간으로 옮기면 야간 동의서로 기록');
 });

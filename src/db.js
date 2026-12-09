@@ -9,7 +9,7 @@ import { hashPassword } from './password.js';
 export const defaultDbPath = fileURLToPath(new URL('../data/app.sqlite', import.meta.url));
 export const DEV_SEED_PASSWORD = 'Campus123!';
 // 스키마가 바뀌면 올립니다. 예전 DB 파일이면 초기화를 안내합니다.
-const SCHEMA_VERSION = 7;
+const SCHEMA_VERSION = 8;
 
 const NOW = "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))";
 
@@ -64,8 +64,8 @@ CREATE TABLE IF NOT EXISTS reservations (
   status               TEXT NOT NULL DEFAULT 'PENDING'
                        CHECK (status IN ('PENDING','APPROVED','CANCEL_REQUESTED','COMPLETED','REVOKED','NO_SHOW','REJECTED','CANCELLED')),
   reject_reason        TEXT,
-  night_pledge_version TEXT,
-  night_pledge_at      TEXT,
+  agreement_version    TEXT,   -- 동의한 이용 규정 "종류/버전" (예: NIGHT_STUDENT/2026-12-v1), 담당부서 입력은 NULL
+  agreed_at            TEXT,
   cancel_requested_at  TEXT,                     -- 승인 예약의 취소 요청 시각(당일 취소 판단 근거)
   checked_in_at        TEXT,                     -- 학생 이용 확인 시각(이용 시작 10분 전~20분 후)
   entered_by           INTEGER REFERENCES users(id), -- 담당부서 입력: 신청자 대신 등록한 담당자·관리자 (이용자 신청이면 NULL)
@@ -219,7 +219,17 @@ export function openDb(path = defaultDbPath, { seedPassword = process.env.SEED_P
   const db = new DatabaseSync(path);
   const version = db.prepare('PRAGMA user_version').get().user_version;
   const hasTables = db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'users'").get().n > 0;
-  const current = version;
+  let current = version;
+  // v7 → v8: 야간 서약서 → 이용 규정 동의서 (열 이름만 바뀌어 데이터를 보존하며 변환)
+  if (hasTables && current === 7) {
+    db.exec(`BEGIN;
+      ALTER TABLE reservations RENAME COLUMN night_pledge_version TO agreement_version;
+      ALTER TABLE reservations RENAME COLUMN night_pledge_at TO agreed_at;
+      UPDATE reservations SET agreement_version = 'NIGHT_PLEDGE/' || agreement_version WHERE agreement_version IS NOT NULL;
+      PRAGMA user_version = 8;
+      COMMIT;`);
+    current = 8;
+  }
   if (hasTables && current !== SCHEMA_VERSION) {
     db.close();
     throw new Error(`DB 스키마가 바뀌었습니다(파일 v${current}, 코드 v${SCHEMA_VERSION}). 서버를 끄고 npm run db:reset 후 다시 실행하세요.`);
