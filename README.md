@@ -4,7 +4,7 @@
 
 - 웹서비스설계 Term Project (개인)
 - 설계 문서: [docs/design.md](docs/design.md) · 보고서: `docs/report.pdf` (작성 예정)
-- 배포 주소: (JCloud 배포 후 기재)
+- 배포 주소: http://s.jedutools.io:43241 (JCloud, 테스트 계정은 LMS 제출란 참고)
 
 ## 주요 기능
 
@@ -57,6 +57,34 @@ npm run db:demo       # 오늘부터 3일간 시연용 예약(승인·대기)과
 | `SEED_PASSWORD` | DB 최초 생성 시 시드 계정 비밀번호. **배포 시 반드시 지정** | 개발용 기본값 |
 
 시드 계정 이메일: `admin@campus.test`(관리자, 90000), `manager@campus.test`(담당자, 90001), `staff1@campus.test` ~ `staff10@campus.test`(교직원, 10001 ~ 10010), `student1@campus.test` ~ `student10@campus.test`(학생, 202600001 ~ 202600010). 배포 환경의 비밀번호는 LMS 제출란에만 기재합니다.
+
+## JCloud 배포
+
+| 항목 | 값 |
+|---|---|
+| 인스턴스 | Ubuntu 24.04, 내부 IP `10.0.3.241`, Node.js 24 |
+| 접속 주소 | `http://s.jedutools.io:43241` → 인스턴스 3000번 포트 (JCloud 포트포워딩) |
+| 실행 방식 | systemd 서비스 `classroom` (재부팅·오류 시 자동 재시작) |
+
+```bash
+# 서버에서 처음 설치
+git clone https://github.com/sjlys0205/26_02_webPractice_Final.git classroom && cd classroom
+npm ci && npm test
+cp .env.example .env            # HOST=0.0.0.0, PORT=3000, SEED_PASSWORD=<임의 값> 으로 수정, chmod 600 .env
+node --env-file=.env scripts/reset-db.js --yes
+node --env-file=.env scripts/seed-demo.js   # (선택) 시연 데이터
+
+# systemd 등록: /etc/systemd/system/classroom.service
+#   ExecStart=/usr/bin/node --env-file=/home/ubuntu/classroom/.env src/server.js
+#   User=ubuntu, WorkingDirectory=/home/ubuntu/classroom, Restart=always
+sudo systemctl daemon-reload && sudo systemctl enable --now classroom
+
+# 코드 갱신
+git pull && npm ci && sudo systemctl restart classroom
+# 상태·로그
+systemctl status classroom
+journalctl -u classroom -f
+```
 
 ## 테스트
 
