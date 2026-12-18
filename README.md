@@ -3,7 +3,7 @@
 학생·교직원이 강의실 사용 시간을 1시간(1교시) 단위로 신청하면, 담당자가 시간 중복과 수용 인원을 확인해 승인·거절하고, 누구나 로그인 없이 대시보드에서 날짜별 강의실 이용 현황을 확인하는 웹서비스입니다.
 
 - 웹서비스설계 Term Project (개인)
-- 설계 문서: [docs/design.md](docs/design.md) · 보고서: `docs/report.pdf` (작성 예정)
+- 설계 문서: [docs/design.md](docs/design.md) · 보고서: [docs/report.pdf](docs/report.pdf)
 - 배포 주소: http://s.jedutools.io:43241 (JCloud, 테스트 계정은 LMS 제출란 참고)
 
 ## 주요 기능
