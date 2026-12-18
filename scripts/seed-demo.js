@@ -1,4 +1,7 @@
-// 시연·채점용 예시 예약을 오늘부터 3일간 넣습니다. (이미 넣은 날짜는 건너뜀)
+// 시연·채점용 예시 예약을 오늘부터 N일간 넣습니다. (기본 3일, --days 14처럼 지정, 이미 넣은 날짜는 건너뜀)
+// 체크인이 필요한 예약(학생의 스터디룸·세미나실)은 오늘만 넣고 신청자를 장학생·임학생으로 둡니다.
+//   → 아무도 체크인하지 않아도 채점용 계정(student1 등)에 예약부도가 쌓이지 않고, 오늘 자동 예약부도 시연도 가능
+//   → 내일 이후의 세미나실 예약은 교직원 명의(시작 5분 후 자동 이용 완료)
 // 시연 데이터이므로 "지난 시간 신청 불가" 규칙을 거치지 않고 저장하지만,
 // 같은 시간 이중 승인은 DB 트리거가 그대로 막습니다.
 // 위반은 서비스와 같은 recordViolation으로 기록해 누적 제재(경고·예약 제한)도 함께 적용됩니다.
@@ -15,11 +18,14 @@ const roomId = name => db.prepare('SELECT id FROM rooms WHERE name = ?').get(nam
 const staff = userId('staff1@campus.test'), s1 = userId('student1@campus.test'), s2 = userId('student2@campus.test'), manager = userId('manager@campus.test');
 // 시연 예약도 신청자가 이용 규정에 동의한 것으로 기록
 const agreementVersion = (user, end, roomType) => { const a = agreementFor(user === staff ? 'STAFF' : 'STUDENT', end, roomType); return `${a.kind}/${a.version}`; };
-const [s3, s4, s5, s6] = [3, 4, 5, 6].map(n => userId(`student${n}@campus.test`));
+const [s3, s4, s5, s6, s8, s9] = [3, 4, 5, 6, 8, 9].map(n => userId(`student${n}@campus.test`));
+const daysArg = process.argv.indexOf('--days');
+const DAYS = daysArg > 0 ? Number(process.argv[daysArg + 1]) : 3;
+if (!Number.isInteger(DAYS) || DAYS < 1 || DAYS > 30) throw new Error('--days는 1~30');
 const repo = createRepository(db);
 const now = () => new Date();
 // 세미나실·스터디룸 예약의 함께 이용하는 사람(신청자 제외, 신청자 포함 수용 인원의 1/2 이상)
-const membersOf = { [s1]: [s2, s3, s4, s5, s6], [s2]: [s3, s4], [staff]: [s1, s2, s3, s4, s5] };
+const membersOf = { [s1]: [s2, s3, s4, s5, s6], [s2]: [s3, s4], [s8]: [s2, s3, s4, s5, s6], [s9]: [s4, s5], [staff]: [s1, s2, s3, s4, s5] };
 
 // [강의실, 시작, 종료, 명칭, 구분, 인원, 신청자, 상태]
 const plan = [
@@ -31,10 +37,10 @@ const plan = [
   ['A241', 9, 12, '근거기반(1)', 'SEMINAR', 40, staff, 'APPROVED'],
   ['303호', 13, 16, '양적연구', 'SEMINAR', 25, staff, 'APPROVED'],
   ['409호(멀티미디어실)', 13, 16, '질적연구', 'MEETING', 20, staff, 'APPROVED'],
-  ['302호(세미나실2)', 14, 16, '캡스톤 스터디', 'STUDY', 6, s1, 'APPROVED'],
+  ['302호(세미나실2)', 14, 16, '캡스톤 스터디', 'STUDY', 6, 'CHECKIN_A', 'APPROVED'],
   ['304호(세미나실3)', 19, 22, '동아리 정기모임', 'EVENT', 6, staff, 'APPROVED'],
   ['301호(교수회의실)', 15, 17, '학과 교수회의', 'MEETING', 12, staff, 'APPROVED'],
-  ['그룹스터디룸 A', 10, 13, '토익 스터디', 'STUDY', 3, s2, 'APPROVED'],
+  ['그룹스터디룸 A', 15, 17, '토익 스터디', 'STUDY', 3, 'CHECKIN_B', 'APPROVED'],
   ['306호', 16, 18, '알고리즘 스터디', 'STUDY', 8, s1, 'PENDING'],
   ['306호', 17, 18, '프로젝트 회의', 'MEETING', 5, s2, 'PENDING'],
 ];
@@ -44,11 +50,15 @@ const insert = db.prepare(`INSERT INTO reservations (room_id, user_id, date, sta
   agreement_version, agreed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
 const history = db.prepare(`INSERT INTO reservation_history (reservation_id, actor_id, action, from_status, to_status) VALUES (?, ?, ?, ?, ?)`);
 let added = 0;
-for (let d = 0; d < 3; d++) {
+for (let d = 0; d < DAYS; d++) {
   const date = addDays(today, d);
   if (db.prepare('SELECT COUNT(*) AS n FROM reservations WHERE date = ?').get(date).n) { console.log(`${date}: 이미 예약이 있어 건너뜀`); continue; }
   inTransaction(db, () => {
-    for (const [room, start, end, title, category, headcount, user, status] of plan) {
+    for (const [room, start, end, title, category, headcount, owner, status] of plan) {
+      // 체크인 대상 예약: 오늘은 장학생·임학생, 내일부터 세미나실은 교직원 명의, 학생 전용 스터디룸은 생략
+      let user = owner;
+      if (owner === 'CHECKIN_A') user = d === 0 ? s8 : staff;
+      if (owner === 'CHECKIN_B') { if (d !== 0) continue; user = s9; }
       const id = Number(insert.run(roomId(room), user, date, start, end, title, category, headcount, 'PENDING',
         agreementVersion(user, end, db.prepare('SELECT room_type FROM rooms WHERE id = ?').get(roomId(room)).room_type), new Date().toISOString()).lastInsertRowid);
       history.run(id, user, 'APPLY', null, 'PENDING');
@@ -59,8 +69,9 @@ for (let d = 0; d < 3; d++) {
         // 이미 시작된 시간: 정상 이용한 것으로 이용 완료 처리(학생은 이용 확인 시각 기록) → 자동 예약부도 대상에서 제외
         const startAt = kstInstant(date, start);
         if (startAt <= new Date()) {
-          db.prepare("UPDATE reservations SET status = 'COMPLETED', checked_in_at = ? WHERE id = ?").run(user === staff ? null : startAt.toISOString(), id);
-          history.run(id, user === staff ? null : user, user === staff ? 'AUTO_COMPLETE' : 'CHECK_IN', 'APPROVED', 'COMPLETED');
+          const checkIn = ['CHECKIN_A', 'CHECKIN_B'].includes(owner) && user !== staff;
+          db.prepare("UPDATE reservations SET status = 'COMPLETED', checked_in_at = ? WHERE id = ?").run(checkIn ? startAt.toISOString() : null, id);
+          history.run(id, checkIn ? user : null, checkIn ? 'CHECK_IN' : 'AUTO_COMPLETE', 'APPROVED', 'COMPLETED');
         }
       }
       added++;
