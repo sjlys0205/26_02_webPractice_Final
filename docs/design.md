@@ -1,4 +1,4 @@
-# 강의실 예약 관리 시스템 — 설계 (v0.7, 2026-12-09)
+# 강의실 예약 관리 시스템 — 설계 (v0.8, 2026-12-18)
 
 > 보고서 02장(설계)의 초안입니다. ❓ 표시는 확정이 필요한 결정입니다.
 
@@ -26,6 +26,17 @@
 - 담당자·관리자 계정은 가입으로 만들 수 없고(가입은 학생·교직원만), 승인·신분 변경 대상도 아님
 - 이메일 유효성: 로컬 부분(영문·숫자·._%+-, 점으로 시작·끝·연속 불가, 64자 이하) + 도메인(영문·숫자·하이픈 이름, 2자 이상 영문 최상위 도메인), 소문자로 저장. 가입·로그인·담당자 생성·회원 정보 수정에 공통 적용
 
+### 시드(시연) 계정 — 아이디(이메일 앞부분)와 이름
+
+모든 이메일은 `아이디@campus.test`. 비밀번호는 배포 환경의 `SEED_PASSWORD`(LMS 제출란에만 기재).
+
+| 신분 | 아이디(이름) · 번호 |
+|---|---|
+| 관리자 | admin(시스템 관리자) 90000 |
+| 담당자 | manager(시설 담당자) 90001 |
+| 교직원 | staff1(김교수) · staff2(이교수) · staff3(박교수) · staff4(정교수) · staff5(오교수) · staff6(김직원) · staff7(이직원) · staff8(박직원) · staff9(최직원) · staff10(정직원) — 사번 10001~10010 |
+| 학생 | student1(이학생) · student2(박학생) · student3(최학생) · student4(정학생) · student5(강학생) · student6(조학생) · student7(윤학생) · student8(장학생) · student9(임학생) · student10(한학생) — 학번 202600001~202600010 |
+
 ### 계정 상태전이 (교직원 가입)
 
 ```
@@ -48,7 +59,8 @@
 | 야간 이용 | 19~23시. 19시 이후로 이어지는 예약은 야간예약 이용 규정(소음 유의 항목 추가)을 적용 |
 | 이용 규정 동의 | 이용자 본인의 **신청·수정 저장 직전 팝업**으로 동의. 일반·야간 × 체크인 대상 여부 4종(`rules.js`의 `AGREEMENTS`: DAY·NIGHT·DAY_CHECKIN·NIGHT_CHECKIN. 체크인 안내 문구는 **학생의 스터디룸·세미나실 예약**에만 포함, 야간은 소음 유의 항목 추가, 제재 기준 문구는 `SANCTION_TRACKS`에서 생성). [동의] → 저장(`agreement: true`), [미동의] → "이용 규정에 동의하지 않으면 예약을 할 수 없습니다." 안내. 서버도 동의 없으면 400 `AGREEMENT_REQUIRED`. 동의한 "종류/버전"과 시각을 예약에 저장(`agreement_version`, `agreed_at`). 담당자 수정은 신청자의 기존 동의 기록 유지, 담당부서 입력은 동의 없음 |
 | 대여 가능 대상 | 강의실마다 학생·교직원 허용 여부 지정 (예: 623호 회의실 교직원 전용, 125호(무한상상실) 스터디룸 학생 전용) |
-| 이용 시간 제한 | 학생: 같은 날 대기+승인 예약 합계 3시간 이하 / 교직원: 제한 없음 |
+| 이용 시간 제한 | 학생: 같은 날 대기+승인 예약 합계 3시간 이하(동시간 다른 강의실 예약도 합산) / 교직원: 제한 없음 |
+| 동시간 예약 | 같은 신청자가 같은 시간에 **다른 강의실**을 추가로 잡는 것은 허용(시험·행사 등). 이미 대기·승인·취소 요청·이용 완료 예약이 있으면 저장 전에 "동일한 시간대로 신청(승인)된 예약이 있습니다. 예약을 진행하시겠습니까?" 팝업(겹치는 예약 목록 표시)으로 재확인 → [예약 진행] 시 저장. **같은 강의실·같은 시간**은 이중 신청이라 409 `DUPLICATE_RESERVATION`. 본인 신청·수정, 담당부서 입력·담당자 수정 모두 같은 규칙. 예약 관리 목록에 "동시간 예약 N건"(상대 예약 번호·강의실·시간·상태)을 표시하고, 승인 확인창에도 안내 |
 | 예약 가능 기간 | 오늘부터 30일 이내, 아직 시작하지 않은 시간만 |
 | 인원 | 신청 인원 ≤ 강의실 수용 인원 |
 | 이용자 등록 | 세미나실·스터디룸은 신청자를 제외한 이용자(이름 + 학번·사번)를 등록. 등록된 회원과 일치해야 하며, **신청자 포함 수용 인원의 1/2 이상**(올림)이어야 신청 가능. 이용 인원 = 등록 인원 |
@@ -204,11 +216,11 @@ sanctions (id, user_id FK, track[NO_SHOW|GENERAL], level, kind[WARNING|RESTRICTI
 | POST | /api/auth/signup | 공개 | 회원가입 {email, name, memberNo, password, role, department} (학생 즉시 활성, 교직원은 승인 대기) |
 | POST | /api/auth/login | 공개 | JWT 발급 |
 | GET | /api/me | 로그인 | 내 정보 |
-| POST | /api/reservations | STUDENT·STAFF | 신청 {…, agreement: true} (이용 규정 동의 필수, 세미나실·스터디룸은 companions [{name, memberNo}], 제재 중 403) |
+| POST | /api/reservations | STUDENT·STAFF | 신청 {…, agreement: true, confirmOverlap?} (이용 규정 동의 필수, 세미나실·스터디룸은 companions [{name, memberNo}], 제재 중 403, 동시간 다른 강의실 예약이 있으면 `confirmOverlap: true` 없이는 409 `OVERLAP_CONFIRM_REQUIRED` + `details`(겹치는 예약 목록)) |
 | GET | /api/reservations/mine | 로그인 | 내 예약 |
-| GET | /api/reservations?status=&date= | MANAGER | 전체·대기 목록 |
+| GET | /api/reservations?status=&date= | MANAGER | 전체·대기 목록 (각 예약에 `sameTimeOthers`: 같은 신청자의 동시간 다른 예약) |
 | GET | /api/reservations/:id | 본인·MANAGER | 상세 |
-| PATCH | /api/reservations/:id | 본인 | 대기 중 수정 {…, agreement: true} (재동의 필수) |
+| PATCH | /api/reservations/:id | 본인 | 대기 중 수정 {…, agreement: true, confirmOverlap?} (재동의 필수) |
 | POST | /api/reservations/:id/cancel | 본인 | 취소(대기) / 취소 요청(승인) |
 | POST | /api/reservations/:id/cancel-approve | MANAGER | 승인 취소 {sameDayViolation} |
 | POST | /api/reservations/:id/cancel-deny | MANAGER | 취소 요청 반려 {reason} |
@@ -232,12 +244,14 @@ sanctions (id, user_id FK, track[NO_SHOW|GENERAL], level, kind[WARNING|RESTRICTI
 | DELETE | /api/rooms/:id | MANAGER | 삭제 (예약 기록 없을 때만) |
 | GET | /api/manage/users?status= | MANAGER | 회원 목록·승인 대기 목록 |
 | POST | /api/users/:id/approve, /reject | MANAGER | 교직원 가입 승인·거절(사유) |
-| POST | /api/manage/reservations | MANAGER·ADMIN | 담당부서 입력 {userId, approve?, 신청 항목…} |
+| POST | /api/manage/reservations | MANAGER·ADMIN | 담당부서 입력 {userId, approve?, confirmOverlap?, 신청 항목…} |
 | GET | /api/reservations?source=OFFICE|USER | MANAGER·ADMIN | 예약 목록 입력 경로 필터(담당부서 입력 / 이용자 신청) |
 | PATCH | /api/manage/reservations/:id | MANAGER·ADMIN | 예약 직접 수정 {변경할 값…, reason} |
 | POST | /api/admin/managers | ADMIN | 담당자 계정 생성 {email, name, memberNo, department?, password} |
 | PATCH | /api/admin/users/:id | ADMIN | 회원 정보 수정 {email?, name?, memberNo?, department?} |
 | PATCH | /api/users/:id/role | MANAGER·ADMIN | 신분 변경 {role, memberNo} (STUDENT↔STAFF, 새 학번·사번) |
+
+오류 응답 형식: `{code, message}` (재확인이 필요한 409 `OVERLAP_CONFIRM_REQUIRED`만 `details` 추가)
 
 ## 8. 자동화 테스트 계획 (안내문 5쪽 표와 대응)
 
