@@ -2,7 +2,7 @@
 // 상태 변경과 이력 저장을 하나의 트랜잭션으로 묶습니다.
 import { AppError, conflict, forbidden, invalidState, missing } from './errors.js';
 import { inTransaction } from './transaction.js';
-import { ACTIVE_FOR_USER, AGREEMENT_REQUIRED_MESSAGE, MEMBER_ROOM_TYPES, OVERLAP_CONFIRM_MESSAGE, OCCUPYING, agreementFor, POLICY, RESERVER_ROLES, ROOM_TYPES, SLOT_TAKEN_MESSAGE, displayStatus, minMembers, isOperator } from './rules.js';
+import { ACTIVE_FOR_USER, AGREEMENT_REQUIRED_MESSAGE, MEMBER_ROOM_TYPES, OVERLAP_CONFIRM_MESSAGE, OCCUPYING, STUDENT_OVERLAP_MESSAGE, agreementFor, POLICY, RESERVER_ROLES, ROOM_TYPES, SLOT_TAKEN_MESSAGE, displayStatus, minMembers, isOperator } from './rules.js';
 import { addDays, hasStarted, kstParts } from './time.js';
 import { cancelledOnSameDay, recordViolation } from './violation-service.js';
 import { assertCanReserve } from './sanction-service.js';
@@ -21,6 +21,7 @@ export function createReservationService(repo, now = () => new Date()) {
    * @param actor 예약 주인(신청자)
    * @param input 완성된 예약 값 {roomId, date, startHour, endHour, title, category, headcount}
    * @param exceptId 수정 중인 예약 자신은 중복 검사에서 제외
+   * @param byOperator 담당자·관리자가 대신 수정하는 경우(학생 예약도 동시간 다른 강의실을 재확인 후 허용)
    */
   /** 같은 신청자가 같은 시간에 가진 다른 예약(강의실 무관)을 화면 안내용으로 요약 */
   const overlapSummary = list => list.map(o => ({ id: o.id, roomId: o.roomId, roomName: o.roomName, location: o.location,
@@ -42,7 +43,7 @@ export function createReservationService(repo, now = () => new Date()) {
     }
   }
 
-  function checkReservationRules(actor, input, exceptId = 0) {
+  function checkReservationRules(actor, input, exceptId = 0, { byOperator = false } = {}) {
     const room = repo.room(input.roomId);
     if (!room) throw missing('강의실');
     if (!room.isActive) throw conflict('ROOM_INACTIVE', '현재 운영하지 않는 강의실입니다.');
@@ -69,6 +70,8 @@ export function createReservationService(repo, now = () => new Date()) {
     // ⑤ 본인 중복: 같은 강의실·같은 시간 예약이 이미 있음 → 같은 요청 두 번 전송도 여기서 막힘
     //    (다른 강의실의 동시간 예약은 마지막에 한 번 더 확인 — 다른 규칙을 모두 통과한 뒤에만 묻습니다)
     const overlaps = sameRoomDuplicate(actor, input, exceptId, '같은 강의실·같은 시간에 이미 신청한 예약이 있습니다.');
+    //    학생 본인은 동시간 다른 강의실 예약 불가 → 담당 부서 안내 (교직원은 마지막 ⑧에서 재확인)
+    if (overlaps.length && actor.role === 'STUDENT' && !byOperator) throw conflict('OVERLAP_NOT_ALLOWED', STUDENT_OVERLAP_MESSAGE);
     // ⑥ 신분별 이용 시간: 학생은 하루 합계 3시간, 교직원은 제한 없음
     if (actor.role === 'STUDENT') {
       const used = repo.userHoursOnDate(actor.id, input.date, exceptId);
@@ -280,7 +283,7 @@ export function createReservationService(repo, now = () => new Date()) {
         const merged = mergePatch(current, patch);
         // 담당부서 입력 예약은 등록 때와 같은 최소 검사, 이용자 신청 예약은 신청자 기준 전체 규칙
         const office = current.enteredBy !== null;
-        const members = office ? checkOfficeRules(owner, merged, current.id) : checkReservationRules(owner, merged, current.id);
+        const members = office ? checkOfficeRules(owner, merged, current.id) : checkReservationRules(owner, merged, current.id, { byOperator: true });
         // 담당자 수정은 신청자가 신청 때 동의한 기록을 그대로 둡니다(담당부서 입력은 동의 기록 없음).
         const agreement = { agreementVersion: current.agreementVersion, agreedAt: current.agreedAt };
         const updated = repo.updateReservation(current.id, { ...merged, ...agreement });

@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture, TOMORROW } from './helpers.js';
-import { OVERLAP_CONFIRM_MESSAGE, SLOT_TAKEN_MESSAGE } from '../src/rules.js';
+import { OVERLAP_CONFIRM_MESSAGE, SLOT_TAKEN_MESSAGE, STUDENT_OVERLAP_MESSAGE } from '../src/rules.js';
 
 // ── 정상 처리 ────────────────────────────────────────────────
 test('R01 정상: 신청(PENDING) → 승인(APPROVED) → 대시보드 표시, 이력 2건', async t => {
@@ -218,6 +218,27 @@ test('R18 동시간 다른 강의실: 진행 여부를 재확인(409 OVERLAP_CON
   await f.act('manager', first.data.id, 'cancel-approve', { sameDayViolation: false });
   const after = (await f.request(`/api/reservations?date=${TOMORROW}`, { token: f.tokens.manager })).data;
   assert.deepEqual(after.find(r => r.id === second.data.id).sameTimeOthers, []);
+});
+
+test('R19 동시간 다른 강의실(학생): 본인 신청·수정은 409 담당 부서 안내(확인해도 불가), 담당자 수정은 재확인 후 가능', async t => {
+  const f = await fixture(t);
+  const first = (await f.apply('student1', { startHour: 10, endHour: 11 })).data;          // 내일 302호 10~11
+  for (const confirmOverlap of [undefined, true]) {
+    const r = await f.apply('student1', { roomId: 4, startHour: 10, endHour: 11, ...(confirmOverlap ? { confirmOverlap } : {}) });
+    assert.deepEqual([r.status, r.data.code, r.data.message], [409, 'OVERLAP_NOT_ALLOWED', STUDENT_OVERLAP_MESSAGE]);
+  }
+  // 하루 3시간 한도보다 먼저 안내(합계가 한도를 넘어도 동시간이면 이 안내)
+  assert.equal((await f.apply('student1', { roomId: 4, startHour: 9, endHour: 12 })).data.code, 'OVERLAP_NOT_ALLOWED');
+  // 본인 수정으로 겹치게 옮겨도 불가
+  const other = (await f.apply('student1', { roomId: 4, startHour: 13, endHour: 14 })).data;
+  const moved = await f.request(`/api/reservations/${other.id}`, { token: f.tokens.student1, method: 'PATCH', body: { startHour: 10, endHour: 11, agreement: true } });
+  assert.equal(moved.data.code, 'OVERLAP_NOT_ALLOWED');
+  // 담당자 수정은 재확인 후 가능
+  const manage = body => f.request(`/api/manage/reservations/${other.id}`, { token: f.tokens.manager, method: 'PATCH', body: { startHour: 10, endHour: 11, reason: '시험 감독 배정', ...body } });
+  assert.equal((await manage({})).data.code, 'OVERLAP_CONFIRM_REQUIRED');
+  assert.equal((await manage({ confirmOverlap: true })).status, 200);
+  assert.equal(f.row(other.id).start_hour, 10);
+  assert.equal(f.row(first.id).status, 'PENDING');
 });
 
 // ── 중복 요청 ─────────────────────────────────────────────────
