@@ -26,7 +26,7 @@ export function createReservationService(repo, now = () => new Date()) {
     const room = repo.room(input.roomId);
     if (!room) throw missing('강의실');
     if (!room.isActive) throw conflict('ROOM_INACTIVE', '현재 운영하지 않는 강의실입니다.');
-    // ⓪ 대여 가능 대상: 강의실마다 학생·교직원 예약 허용 여부가 다름 (예: 교수회의실은 교직원 전용)
+    // ⓪ 대여 가능 대상: 강의실마다 학생·교직원 예약 허용 여부가 다름 (예: 623호 회의실은 교직원 전용)
     const allowed = actor.role === 'STUDENT' ? room.allowStudent : actor.role === 'STAFF' ? room.allowStaff : false;
     if (!allowed) {
       const who = room.allowStudent ? '학생' : '교직원';

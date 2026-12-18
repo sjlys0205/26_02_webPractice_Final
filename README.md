@@ -35,13 +35,13 @@ npm ci
 npm start             # http://127.0.0.1:3000
 ```
 
-처음 실행하면 `data/app.sqlite`가 생성되고 시드 계정 4개와 강의실 11개가 들어갑니다.
+처음 실행하면 `data/app.sqlite`가 생성되고 시드 계정 4개와 7호관 강의실 9개가 들어갑니다.
 
 ### DB 초기화와 시연 데이터
 
 ```sh
 npm run db:reset      # 서버를 끈 뒤 실행. RESET 입력 시 DB를 지우고 시드만 다시 생성 (--yes로 확인 생략)
-npm run db:demo       # 오늘부터 3일간 시연용 예약(승인·대기)과 어제의 위반·제재 예시를 추가
+npm run db:demo       # 컴퓨터인공지능학부 2학기 개설 교과목 시간표(7호관, 평일) + 학생 신청·회의 예시 + 어제의 위반·제재 예시 (기본 3일, `-- --days 14`로 기간 지정)
 ```
 
 ### 환경변수
@@ -72,7 +72,7 @@ git clone https://github.com/sjlys0205/26_02_webPractice_Final.git classroom && 
 npm ci && npm test
 cp .env.example .env            # HOST=0.0.0.0, PORT=3000, SEED_PASSWORD=<임의 값> 으로 수정, chmod 600 .env
 node --env-file=.env scripts/reset-db.js --yes
-node --env-file=.env scripts/seed-demo.js   # (선택) 시연 데이터
+node --env-file=.env scripts/seed-demo.js --days 14   # (선택) 시연 데이터 2주
 
 # systemd 등록: /etc/systemd/system/classroom.service
 #   ExecStart=/usr/bin/node --env-file=/home/ubuntu/classroom/.env src/server.js

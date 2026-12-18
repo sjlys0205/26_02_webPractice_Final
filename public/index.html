@@ -200,7 +200,7 @@
                 :disabled="form.companions.length + 1 >= selectedRoom.capacity">+ 이용자 추가</button>
       </fieldset>
       <label v-if="manageEdit">변경 사유 <small class="muted">(신청자의 변경 이력에 표시됩니다)</small>
-        <input v-model="manageReason" required minlength="2" maxlength="200" placeholder="예: 303호 공사로 306호로 변경">
+        <input v-model="manageReason" required minlength="2" maxlength="200" placeholder="예: 302호 공사로 330호(전산실)로 변경">
       </label>
       <div class="actions">
         <button class="primary" :disabled="busy">{{ editingId ? '수정 저장' : proxyCreate ? '등록하기' : '신청하기' }}</button>
@@ -306,7 +306,7 @@
     <form class="card room-form" @submit.prevent="saveRoom">
       <h3>{{ roomForm.id ? '강의실 수정 #' + roomForm.id : '강의실 추가' }}</h3>
       <div class="row">
-        <label>강의실 명<input v-model.trim="roomForm.name" placeholder="예: 303호" required maxlength="40"></label>
+        <label>강의실 명<input v-model.trim="roomForm.name" placeholder="예: 302호" required maxlength="40"></label>
         <label>위치<input v-model.trim="roomForm.location" placeholder="예: 1호관" required maxlength="30"></label>
       </div>
       <div class="row">

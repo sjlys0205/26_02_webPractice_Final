@@ -8,9 +8,9 @@ import assert from 'node:assert/strict';
 import { fixture } from './helpers.js';
 
 const TODAY = '2026-12-10';
-// 그룹스터디룸 A(id 11, 학생 전용, 6명 → 신청자 포함 3명 이상)
-const STUDY_ROOM = { roomId: 11, companions: [{ name: '최학생', memberNo: '202600003' }, { name: '정학생', memberNo: '202600004' }] };
-const SEMINAR = { roomId: 8, companions: ['최학생 202600003', '정학생 202600004', '강학생 202600005', '조학생 202600006', '윤학생 202600007'].map(p => ({ name: p.split(' ')[0], memberNo: p.split(' ')[1] })) };
+// 125호(무한상상실)(id 9, 학생 전용, 6명 → 신청자 포함 3명 이상)
+const STUDY_ROOM = { roomId: 9, companions: [{ name: '최학생', memberNo: '202600003' }, { name: '정학생', memberNo: '202600004' }] };
+const SEMINAR = { roomId: 6, companions: ['최학생 202600003', '정학생 202600004', '강학생 202600005', '조학생 202600006', '윤학생 202600007'].map(p => ({ name: p.split(' ')[0], memberNo: p.split(' ')[1] })) };
 async function approved(f, who, overrides = {}) {
   const created = await f.apply(who, { date: TODAY, startHour: 11, endHour: 12, ...overrides });
   assert.equal(created.status, 201, JSON.stringify(created.data));
@@ -110,7 +110,7 @@ test('N05 자동 예약부도 처리 중 오류 → 상태·위반 모두 되돌
 
 test('N06 담당부서 입력은 학생의 스터디룸 예약이어도 체크인 없이 시작 5분 후 자동 이용 완료', async t => {
   const f = await fixture(t);
-  const entered = await f.request('/api/manage/reservations', { token: f.tokens.manager, method: 'POST', body: f.reservation({ userId: 3, date: TODAY, startHour: 11, endHour: 12, roomId: 11 }) });
+  const entered = await f.request('/api/manage/reservations', { token: f.tokens.manager, method: 'POST', body: f.reservation({ userId: 3, date: TODAY, startHour: 11, endHour: 12, roomId: 9 }) });
   assert.equal(entered.status, 201, JSON.stringify(entered.data));
   const id = entered.data.reservation.id;
   assert.equal((await f.checkIn('student1', id, at('10:55'))).data.code, 'CHECK_IN_NOT_REQUIRED');

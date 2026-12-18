@@ -45,7 +45,7 @@ export async function fixture(t, { now = DEFAULT_NOW, wrapRepo } = {}) {
     student2: await login('student2@campus.test'),
   };
 
-  /** 기본값: 내일 303호(id 3, 40명) 10~12시 */
+  /** 기본값: 내일 302호(id 3, 40명) 10~12시 */
   const reservation = (overrides = {}) => ({
     roomId: 3, date: TOMORROW, startHour: 10, endHour: 12, title: '캡스톤 회의', category: 'MEETING', headcount: 5, agreement: true, ...overrides,
   });

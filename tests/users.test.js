@@ -36,7 +36,7 @@ test('U02 담당자 승인 → ACTIVE, 로그인 후 교직원 규칙(시간 제
   const login = await loginAs(f);
   assert.equal(login.status, 200);
   const res = await f.request('/api/reservations', { token: login.data.accessToken, method: 'POST',
-    body: f.reservation({ roomId: 10, startHour: 9, endHour: 15 }) });
+    body: f.reservation({ roomId: 8, startHour: 9, endHour: 15 }) });
   assert.equal(res.status, 201, '교직원 전용 강의실, 6시간');
 });
 
@@ -103,7 +103,7 @@ test('U05 신분 변경: 담당자가 학생→교직원으로 바꾸면 즉시 
 
 test('U06 신분 변경: 교직원 전용 강의실에 예정 예약이 있으면 학생으로 변경 불가 409', async t => {
   const f = await fixture(t);
-  await f.apply('staff', { roomId: 10 });
+  await f.apply('staff', { roomId: 8 });
   const res = await f.request('/api/users/2/role', { token: f.tokens.manager, method: 'PATCH', body: { role: 'STUDENT', memberNo: '202611113' } });
   assert.equal(res.status, 409);
   assert.equal(res.data.code, 'ROLE_CONFLICT');

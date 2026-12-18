@@ -90,7 +90,7 @@ test('R06 이용 규정 동의: 모든 신청에 필수, 신분 × 주간·야�
   assert.equal((await f.apply('staff', { agreement: 'yes' })).status, 400, '동의 여부는 true/false');
   assert.equal(f.count(), 0);
 
-  const study = { roomId: 11, companions: [{ name: '최학생', memberNo: '202600003' }, { name: '정학생', memberNo: '202600004' }] };
+  const study = { roomId: 9, companions: [{ name: '최학생', memberNo: '202600003' }, { name: '정학생', memberNo: '202600004' }] };
   const kinds = [
     ['staff', 9, 11, {}, 'DAY'],
     ['staff', 18, 20, {}, 'NIGHT'],
@@ -112,16 +112,16 @@ test('R06 이용 규정 동의: 모든 신청에 필수, 신분 × 주간·야�
 });
 
 test('R17 대여 가능 대상: 교직원 전용 강의실에 학생 신청 403, 학생 전용 스터디룸에 교직원 신청 403', async t => {
-  const f = await fixture(t); // 10 = 301호(교수회의실, 교직원 전용), 11 = 그룹스터디룸 A(학생 전용, 6명)
-  const studentToStaffRoom = await f.apply('student1', { roomId: 10 });
+  const f = await fixture(t); // 8 = 623호(회의실, 교직원 전용), 9 = 125호(무한상상실, 학생 전용, 6명)
+  const studentToStaffRoom = await f.apply('student1', { roomId: 8 });
   assert.equal(studentToStaffRoom.status, 403);
   assert.equal(studentToStaffRoom.data.code, 'ROOM_ROLE_RESTRICTED');
-  assert.equal((await f.apply('staff', { roomId: 10 })).status, 201);
-  assert.equal((await f.apply('staff', { roomId: 11, startHour: 13, endHour: 14 })).data.code, 'ROOM_ROLE_RESTRICTED');
+  assert.equal((await f.apply('staff', { roomId: 8 })).status, 201);
+  assert.equal((await f.apply('staff', { roomId: 9, startHour: 13, endHour: 14 })).data.code, 'ROOM_ROLE_RESTRICTED');
   const companions = [{ name: '최학생', memberNo: '202600003' }, { name: '정학생', memberNo: '202600004' }];
-  assert.equal((await f.apply('student2', { roomId: 11, startHour: 13, endHour: 14, companions })).status, 201);
+  assert.equal((await f.apply('student2', { roomId: 9, startHour: 13, endHour: 14, companions })).status, 201);
   const a = await f.apply('student1', { roomId: 3, startHour: 15, endHour: 16 });
-  const moved = await f.request(`/api/reservations/${a.data.id}`, { token: f.tokens.student1, method: 'PATCH', body: { roomId: 10, agreement: true } });
+  const moved = await f.request(`/api/reservations/${a.data.id}`, { token: f.tokens.student1, method: 'PATCH', body: { roomId: 8, agreement: true } });
   assert.equal(moved.data.code, 'ROOM_ROLE_RESTRICTED', '수정으로 전용 강의실에 옮길 수도 없음');
 });
 

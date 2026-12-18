@@ -40,7 +40,7 @@ test('M02 삭제: 예약 기록이 없는 강의실은 삭제(204), 기록이 �
 
 test('M03 수정: 예정 예약이 있는 신분을 대여 대상에서 빼면 409, 없으면 허용', async t => {
   const f = await fixture(t);
-  await f.apply('student1'); // 303호(id 3) 학생 예약
+  await f.apply('student1'); // 302호(id 3) 학생 예약
   const patch = body => f.request('/api/rooms/3', { token: f.tokens.manager, method: 'PATCH', body });
   const blocked = await patch({ allowStudent: false });
   assert.equal(blocked.status, 409);
