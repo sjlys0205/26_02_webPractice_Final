@@ -137,7 +137,13 @@ test('E04 담당부서 입력: 최소 검사(중복 시간대)만 통과하면 �
 
   // 최소 검사: 중복 시간대
   assert.equal((await createFor(f, { userId: 2 }, 'admin')).data.code, 'SLOT_TAKEN', '승인 예약과 강의실 겹침');
-  assert.equal((await createFor(f, { userId: 3, roomId: 4 }, 'admin')).data.code, 'DUPLICATE_RESERVATION', '신청자 본인 시간 겹침');
+  assert.equal((await createFor(f, { userId: 3 }, 'admin')).data.code, 'DUPLICATE_RESERVATION', '신청자 본인의 같은 강의실 이중 신청');
+  const ask = await createFor(f, { userId: 3, roomId: 4 }, 'admin');
+  assert.equal(ask.data.code, 'OVERLAP_CONFIRM_REQUIRED', '다른 강의실 동시간 예약은 재확인');
+  assert.deepEqual(ask.data.details.map(o => o.id), [created.data.reservation.id]);
+  const both = await createFor(f, { userId: 3, roomId: 5, confirmOverlap: true }, 'admin');
+  assert.equal(both.status, 201, '확인하면 시험·행사처럼 여러 강의실을 같은 시간에 등록');
+  assert.equal(both.data.reservation.status, 'APPROVED');
   assert.equal((await createFor(f, { userId: 3, roomId: 4, startHour: 14, endHour: 13 })).data.code, 'OUT_OF_HOURS');
   const pending = await createFor(f, { userId: 2, roomId: 4, approve: false }, 'admin');
   assert.equal(pending.data.reservation.status, 'PENDING', 'approve=false면 승인 대기로 등록');

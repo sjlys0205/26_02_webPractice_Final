@@ -103,6 +103,10 @@ export const requiresCheckIn = (role, roomType, enteredBy = null) =>
 export const SLOT_TAKEN_MESSAGE =
   '이미 예약된 내용이 있습니다. 공식 행사 등으로 이용이 필요한 경우 담당 부서에 문의해주세요.';
 
+// 같은 신청자가 같은 시간에 다른 강의실 예약(대기·승인)을 이미 가진 상태에서 추가로 신청할 때 진행 여부를 묻는 안내문
+// (시험·행사처럼 여러 강의실을 한 번에 잡는 경우가 있어 막지 않고 한 번 더 확인합니다)
+export const OVERLAP_CONFIRM_MESSAGE = '동일한 시간대로 신청(승인)된 예약이 있습니다. 예약을 진행하시겠습니까?';
+
 // 이용 규정 동의서: 모든 이용자 신청·수정 직전에 동의를 받습니다. 신분(학생·교직원) × 주간·야간(19시 이후로 이어지는 예약) 4종
 const AGREEMENT_VERSION = '2026-12-v2';
 const ladderText = track => SANCTION_TRACKS[track].ladder

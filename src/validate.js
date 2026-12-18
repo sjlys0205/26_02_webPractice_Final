@@ -45,7 +45,7 @@ export function date(value, label = '날짜') {
   return value;
 }
 
-const RESERVATION_KEYS = ['roomId', 'date', 'startHour', 'endHour', 'title', 'category', 'headcount', 'agreement', 'companions'];
+const RESERVATION_KEYS = ['roomId', 'date', 'startHour', 'endHour', 'title', 'category', 'headcount', 'agreement', 'confirmOverlap', 'companions'];
 
 /**
  * 이메일 형식 검사(소문자로 정규화). 가입·로그인·관리자의 담당자 계정 생성·회원 정보 수정에 공통 사용.
@@ -110,6 +110,10 @@ export function reservationInput(body, { partial = false } = {}) {
   if (body.agreement !== undefined) {
     if (typeof body.agreement !== 'boolean') throw bad('이용 규정 동의 여부는 true/false여야 합니다.');
     out.agreement = body.agreement;
+  }
+  if (body.confirmOverlap !== undefined) {
+    if (typeof body.confirmOverlap !== 'boolean') throw bad('동시간 예약 진행 여부는 true/false여야 합니다.');
+    out.confirmOverlap = body.confirmOverlap;
   }
   if (body.companions !== undefined) out.companions = companions(body.companions);
   return out;

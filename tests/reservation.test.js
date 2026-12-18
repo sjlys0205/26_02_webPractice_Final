@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture, TOMORROW } from './helpers.js';
-import { SLOT_TAKEN_MESSAGE } from '../src/rules.js';
+import { OVERLAP_CONFIRM_MESSAGE, SLOT_TAKEN_MESSAGE } from '../src/rules.js';
 
 // ── 정상 처리 ────────────────────────────────────────────────
 test('R01 정상: 신청(PENDING) → 승인(APPROVED) → 대시보드 표시, 이력 2건', async t => {
@@ -183,6 +183,41 @@ test('R11 겹침: 이미 승인된 시간에 신청하면 409 SLOT_TAKEN과 안�
   assert.equal(res.data.code, 'SLOT_TAKEN');
   assert.equal(res.data.message, SLOT_TAKEN_MESSAGE);
   assert.equal((await f.apply('student2', { roomId: 4, startHour: 11, endHour: 12 })).status, 201, '다른 강의실은 가능');
+});
+
+test('R18 동시간 다른 강의실: 진행 여부를 재확인(409 OVERLAP_CONFIRM_REQUIRED) → confirmOverlap이면 저장, 담당자 목록에 동시간 예약 표시', async t => {
+  const f = await fixture(t);
+  const first = await f.apply('staff');                                     // 내일 302호 10~12
+  assert.equal(first.status, 201);
+
+  // 다른 강의실·겹치는 시간: 확인 없이 보내면 저장하지 않고 겹치는 예약 목록과 함께 재확인 요청
+  const ask = await f.apply('staff', { roomId: 4, startHour: 11, endHour: 13 });
+  assert.equal(ask.status, 409);
+  assert.deepEqual([ask.data.code, ask.data.message], ['OVERLAP_CONFIRM_REQUIRED', OVERLAP_CONFIRM_MESSAGE]);
+  assert.deepEqual(ask.data.details.map(o => [o.id, o.roomName, o.status]), [[first.data.id, '302호', 'PENDING']]);
+  assert.equal(f.count(), 1, '확인 전에는 저장 안 됨');
+  // 재확인은 다른 규칙을 모두 통과한 뒤에만: 인원 초과면 인원 오류가 먼저
+  assert.equal((await f.apply('staff', { roomId: 4, headcount: 999 })).data.code, 'CAPACITY_EXCEEDED');
+  assert.equal((await f.apply('staff', { roomId: 4, confirmOverlap: 'yes' })).status, 400);
+
+  const second = await f.apply('staff', { roomId: 4, startHour: 11, endHour: 13, confirmOverlap: true });
+  assert.equal(second.status, 201, JSON.stringify(second.data));
+  // 같은 강의실·같은 시간은 확인해도 이중 신청이라 거부
+  assert.equal((await f.apply('staff', { confirmOverlap: true })).data.code, 'DUPLICATE_RESERVATION');
+  assert.equal(f.count(), 2);
+
+  // 담당자 예약 관리 목록: 같은 신청자의 동시간 예약을 서로 표시
+  const list = (await f.request(`/api/reservations?date=${TOMORROW}`, { token: f.tokens.manager })).data;
+  const others = id => list.find(r => r.id === id).sameTimeOthers.map(o => o.roomName);
+  assert.deepEqual([others(first.data.id), others(second.data.id)], [['330호(전산실)'], ['302호']]);
+  // 하나를 승인해도 다른 예약은 그대로 승인 가능(서로 다른 강의실)
+  assert.equal((await f.act('manager', first.data.id, 'approve')).status, 200);
+  assert.equal((await f.act('manager', second.data.id, 'approve')).status, 200);
+  // 한쪽을 취소(취소 요청 → 승인 취소)하면 표시에서 빠짐
+  await f.act('staff', first.data.id, 'cancel');
+  await f.act('manager', first.data.id, 'cancel-approve', { sameDayViolation: false });
+  const after = (await f.request(`/api/reservations?date=${TOMORROW}`, { token: f.tokens.manager })).data;
+  assert.deepEqual(after.find(r => r.id === second.data.id).sameTimeOthers, []);
 });
 
 // ── 중복 요청 ─────────────────────────────────────────────────

@@ -107,6 +107,10 @@ tr.inactive { opacity: .5; }
 .agreement-note { color: var(--warn); font-size: 13px; }
 .agreement-closing { font-weight: 600; }
 .notice-modal { max-width: 380px; }
+.overlap-modal { max-width: 440px; }
+.overlap-list { margin: 4px 0 12px; padding-left: 20px; color: var(--muted); font-size: 13px; line-height: 1.7; }
+.tag.overlap { border-color: var(--warn); color: var(--warn); }
+tr.overlap-row td:first-child { box-shadow: inset 3px 0 0 var(--warn); }
 
 /* 대여 가능 대상·신분 선택 */
 .room-head { flex-direction: column; gap: 2px; }

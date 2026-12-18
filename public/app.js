@@ -29,6 +29,7 @@ createApp({
       managerForm: { email: '', name: '', memberNo: '', department: '', password: '' },
       agreeDialog: null,         // 이용 규정 동의 창 { agreement, body } — 신청·수정 저장 직전
       showDisagree: false,       // 미동의 안내
+      overlapDialog: null,       // 동시간 예약 재확인 창 { details, resolve } — 같은 신청자에게 같은 시간의 다른 강의실 예약이 있을 때
       mine: [],
       histories: {},
       managed: [],
@@ -189,7 +190,7 @@ createApp({
       }
       const data = response.status === 204 ? null : await response.json();
       if (response.status === 401 && this.token) { this.clearAuth(); this.go('login'); }
-      if (!response.ok) throw Object.assign(new Error(data?.message || '요청을 처리하지 못했습니다.'), { code: data?.code, status: response.status });
+      if (!response.ok) throw Object.assign(new Error(data?.message || '요청을 처리하지 못했습니다.'), { code: data?.code, status: response.status, details: data?.details });
       return data;
     },
     /** 버튼 중복 클릭 방지 + 오류 안내 공통 처리 */
@@ -200,9 +201,24 @@ createApp({
         const result = await work();
         if (success) this.notify(typeof success === 'function' ? success(result) : success, 'ok');
       }
-      catch (error) { this.notify(error.message, 'error'); }
+      catch (error) { if (!error.quiet) this.notify(error.message, 'error'); }
       finally { this.busy = false; }
     },
+    /**
+     * 저장 요청 공통: 서버가 "같은 시간의 다른 강의실 예약이 있음(OVERLAP_CONFIRM_REQUIRED)"으로 답하면
+     * 재확인 창을 띄우고, [예약 진행]이면 confirmOverlap: true로 다시 보냅니다. [취소]면 저장하지 않습니다.
+     */
+    async sendWithOverlapCheck(send, body) {
+      try { return await send(body); }
+      catch (error) {
+        if (error.code !== 'OVERLAP_CONFIRM_REQUIRED') throw error;
+        const proceed = await new Promise(resolve => { this.overlapDialog = { details: error.details ?? [], resolve }; });
+        this.overlapDialog = null;
+        if (!proceed) throw Object.assign(new Error('예약을 진행하지 않았습니다.'), { quiet: true });
+        return send({ ...body, confirmOverlap: true });
+      }
+    },
+    overlapLabel(o) { return `${o.location} ${o.roomName} · ${o.date} ${o.startHour}~${o.endHour}시 · ${this.policies.statuses[o.status] ?? o.status}`; },
 
     go(tab) {
       if (tab !== 'apply' && (this.manageEdit || this.proxyCreate)) this.resetForm(); // 담당자 수정 화면을 벗어나면 수정 취소
@@ -298,8 +314,9 @@ createApp({
     disagree() { this.agreeDialog = null; this.showDisagree = true; },
     async saveReservation(body) {
       await this.run(async () => {
-        if (this.editingId) await this.api(`/api/reservations/${this.editingId}`, { method: 'PATCH', body });
-        else await this.api('/api/reservations', { method: 'POST', body });
+        const id = this.editingId;
+        await this.sendWithOverlapCheck(b => id ? this.api(`/api/reservations/${id}`, { method: 'PATCH', body: b })
+          : this.api('/api/reservations', { method: 'POST', body: b }), body);
         const date = this.form.date;
         this.resetForm();
         this.dashDate = date;
@@ -317,7 +334,7 @@ createApp({
     async submitProxyCreate(body) {
       const { approve, userId } = this.proxyCreate;
       await this.run(async () => {
-        const result = await this.api('/api/manage/reservations', { method: 'POST', body: { ...body, userId, approve } });
+        const result = await this.sendWithOverlapCheck(b => this.api('/api/manage/reservations', { method: 'POST', body: b }), { ...body, userId, approve });
         this.resetForm();
         this.manageFilter = { status: result.reservation.status, date: '', source: 'OFFICE' };
         this.go('manage');
@@ -334,7 +351,8 @@ createApp({
     },
     async submitManageEdit(body) {
       await this.run(async () => {
-        const result = await this.api(`/api/manage/reservations/${this.editingId}`, { method: 'PATCH', body: { ...body, reason: this.manageReason.trim() } });
+        const id = this.editingId;
+        const result = await this.sendWithOverlapCheck(b => this.api(`/api/manage/reservations/${id}`, { method: 'PATCH', body: b }), { ...body, reason: this.manageReason.trim() });
         this.resetForm();
         this.go('manage');
         return result;
@@ -393,7 +411,10 @@ createApp({
     },
     async approve(r) {
       const others = this.managed.filter(o => o.id !== r.id && this.conflictIds.has(o.id) && o.roomId === r.roomId && o.date === r.date && o.startHour < r.endHour && r.startHour < o.endHour);
-      if (others.length && !confirm(`승인하면 겹치는 대기 신청 ${others.length}건이 자동 거절됩니다. 계속할까요?`)) return;
+      const notes = [];
+      if (r.sameTimeOthers?.length) notes.push(`${r.userName} 님은 같은 시간에 다른 강의실 예약 ${r.sameTimeOthers.length}건이 있습니다.\n${r.sameTimeOthers.map(o => ' - ' + this.overlapLabel(o)).join('\n')}`);
+      if (others.length) notes.push(`승인하면 겹치는 대기 신청 ${others.length}건이 자동 거절됩니다.`);
+      if (notes.length && !confirm(`${notes.join('\n\n')}\n\n승인할까요?`)) return;
       await this.run(async () => {
         const result = await this.api(`/api/reservations/${r.id}/approve`, { method: 'POST' });
         await this.loadManage();

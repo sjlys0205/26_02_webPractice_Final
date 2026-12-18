@@ -267,12 +267,16 @@
     <table v-else class="list">
       <thead><tr><th>#</th><th>날짜·시간</th><th>강의실</th><th>신청자</th><th>목적</th><th>인원</th><th>상태</th><th></th></tr></thead>
       <tbody>
-        <tr v-for="r in managed" :key="r.id" :class="{ conflict: conflictIds.has(r.id) }">
+        <tr v-for="r in managed" :key="r.id" :class="{ conflict: conflictIds.has(r.id), 'overlap-row': r.sameTimeOthers && r.sameTimeOthers.length }">
           <td>{{ r.id }}</td>
           <td>{{ r.date }} {{ r.startHour }}~{{ r.endHour }}시 <span v-if="r.endHour > policies.dayEndHour" class="tag">야간</span></td>
           <td>{{ r.location }} {{ r.roomName }}</td>
           <td>{{ r.userName }} <small class="role">{{ roleLabel(r.userRole) }}</small>
-            <div v-if="r.enteredBy" class="reason"><span class="tag office">담당부서 입력</span> {{ r.enteredByName }}</div></td>
+            <div v-if="r.enteredBy" class="reason"><span class="tag office">담당부서 입력</span> {{ r.enteredByName }}</div>
+            <div v-if="r.sameTimeOthers && r.sameTimeOthers.length" class="reason warn">
+              <span class="tag overlap">동시간 예약 {{ r.sameTimeOthers.length }}건</span>
+              <div v-for="o in r.sameTimeOthers" :key="o.id">#{{ o.id }} {{ overlapLabel(o) }}</div>
+            </div></td>
           <td>{{ r.title }} <small class="muted">({{ policies.categories[r.category] }})</small><div v-if="r.members && r.members.length" class="reason">이용자: {{ memberNames(r) }}</div></td>
           <td>{{ r.headcount }}</td>
           <td><span :class="['status', 'st-' + r.displayStatus]">{{ policies.statuses[r.displayStatus] }}</span>
@@ -557,6 +561,20 @@
       <div class="actions">
         <button class="primary" @click="agreeAndSave">동의</button>
         <button class="ghost" @click="disagree">미동의</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ───────── 동시간 예약 재확인 (같은 신청자에게 같은 시간의 다른 강의실 예약이 있을 때) ───────── -->
+  <div v-if="overlapDialog" class="modal-back">
+    <div class="modal notice-modal overlap-modal" role="alertdialog" aria-modal="true">
+      <h3>예약 확인</h3>
+      <p>동일한 시간대로 신청(승인)된 예약이 있습니다.</p>
+      <ul class="overlap-list"><li v-for="o in overlapDialog.details" :key="o.id">{{ overlapLabel(o) }}</li></ul>
+      <p>예약을 진행하시겠습니까?</p>
+      <div class="actions">
+        <button class="primary" @click="overlapDialog.resolve(true)">예약 진행</button>
+        <button class="ghost" @click="overlapDialog.resolve(false)">취소</button>
       </div>
     </div>
   </div>

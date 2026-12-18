@@ -32,7 +32,12 @@ export function createApp({ db, secret, now = () => new Date(), wrapRepo = repo 
   const users = createUserService(repo, now);
   const violations = createViolationService(repo, now);
   // 담당자 목록: 취소 요청 건에는 "당일 취소 요청" 여부를 함께 표시
-  const managerView = r => ({ ...reservations.view(r), sameDayCancel: r.status === 'CANCEL_REQUESTED' || r.status === 'REVOKED' ? reservations.sameDayCancel(r) : false });
+  // 담당자 목록: 당일 취소 요청 여부 + 같은 신청자가 같은 시간에 가진 다른 강의실 예약(동시간 예약)
+  const managerView = r => ({
+    ...reservations.view(r),
+    sameDayCancel: r.status === 'CANCEL_REQUESTED' || r.status === 'REVOKED' ? reservations.sameDayCancel(r) : false,
+    sameTimeOthers: reservations.sameTimeOthers(r),
+  });
   const login = auth.middleware;
   const manager = [login, requireRole(...OPERATOR_ROLES)]; // 담당자·관리자
   const admin = [login, requireRole('ADMIN')];              // 관리자만
@@ -261,6 +266,7 @@ export function createApp({ db, secret, now = () => new Date(), wrapRepo = repo 
     res.status(status).json({
       code: status === 500 ? 'INTERNAL_ERROR' : err.code,
       message: status === 500 ? '서버에서 처리하지 못했습니다. 변경 사항은 저장되지 않았습니다.' : err.message,
+      ...(status !== 500 && err.details !== undefined ? { details: err.details } : {}),
     });
   });
   return app;

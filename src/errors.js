@@ -1,10 +1,11 @@
 // 과제 2의 errors.js를 확장했습니다.
 // 서비스·라우터는 AppError를 던지기만 하고, 응답 형식({code, message})은 app.js의 오류 처리기가 만듭니다.
 export class AppError extends Error {
-  constructor(status, code, message) {
+  constructor(status, code, message, details) {
     super(message);
     this.status = status;
     this.code = code;
+    if (details !== undefined) this.details = details; // 화면이 추가 안내에 쓰는 정보(예: 동시간 예약 목록)
   }
 }
 
